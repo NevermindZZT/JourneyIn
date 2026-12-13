@@ -175,7 +175,48 @@ func (s *Service) fetchWeather(ctx context.Context, providerID ProviderID, reque
 
 	// 统一连带请求补充信息源（如 7Timer 专业天文视宁度与透明度），注入到主天气快照中
 	s.enrichSupplementaryWeather(ctx, &snap, request)
+	// 天文标量本地计算，零网络开销，与 Provider 无关
+	s.enrichAstronomy(&snap, request)
 	return snap, nil
+}
+
+// enrichAstronomy 用本地天文计算补齐日出日落、黄金时刻、月相与银心窗口。
+// 这些量只依赖经纬度与日期，不消耗任何第三方配额，因此对所有 Provider 无条件注入。
+func (s *Service) enrichAstronomy(snap *WeatherSnapshot, request WeatherRequest) {
+	if snap == nil {
+		return
+	}
+	if strings.TrimSpace(request.LocalDate) == "" {
+		return
+	}
+	loc := ParseTimezone(request.Timezone)
+	date, err := time.ParseInLocation("2006-01-02", request.LocalDate[:min(10, len(request.LocalDate))], loc)
+	if err != nil {
+		return
+	}
+	day, err := BuildDayAstro(date, request.Location, loc)
+	if err != nil {
+		return
+	}
+
+	snap.Sunrise = day.Sunrise
+	snap.Sunset = day.Sunset
+	snap.SolarNoon = day.SolarNoon
+	snap.GoldenEvening = day.GoldenEvening
+	snap.BlueEvening = day.BlueEvening
+	snap.GoldenMorning = day.GoldenMorning
+	snap.BlueMorning = day.BlueMorning
+	snap.AstroDusk = day.AstroDusk
+	snap.AstroDawn = day.AstroDawn
+	snap.MoonPhaseName = day.MoonPhaseName
+	snap.MoonRise = day.MoonRise
+	snap.MoonSet = day.MoonSet
+	snap.GalacticWindow = day.GalacticWindow
+
+	illumination := day.MoonIllumination
+	snap.MoonIllumination = &illumination
+	galacticHours := day.GalacticHours
+	snap.GalacticHours = &galacticHours
 }
 
 func (s *Service) enrichSupplementaryWeather(ctx context.Context, snap *WeatherSnapshot, request WeatherRequest) {

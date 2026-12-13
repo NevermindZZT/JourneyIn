@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"testing"
+	"time"
 
 	journeyin "journeyin"
 	"journeyin/internal/application"
@@ -18,6 +19,25 @@ import (
 	"journeyin/internal/store"
 	"journeyin/internal/weather"
 )
+
+// upcomingWindowMonths 返回评估窗口（未来 45 天）实际覆盖的月份。
+//
+// 时机雷达只在"明天起 horizonDays 天内"搜索候选窗口，并按 criteria.months 过滤。
+// 测试若把月份写死，就会随真实日期漂移而变成零候选窗口 —— 这里改为按窗口推导，
+// 让测试与运行日期解耦，同时仍然真实覆盖月份过滤这条逻辑。
+func upcomingWindowMonths(horizonDays int) []int {
+	start := time.Now().AddDate(0, 0, 1)
+	seen := make(map[int]bool)
+	months := make([]int, 0, 4)
+	for offset := 0; offset <= horizonDays; offset++ {
+		month := int(start.AddDate(0, 0, offset).Month())
+		if !seen[month] {
+			seen[month] = true
+			months = append(months, month)
+		}
+	}
+	return months
+}
 
 func testMonitorHTTPServer(t *testing.T) (*httptest.Server, *store.Store, *monitor.Service) {
 	t.Helper()
@@ -181,7 +201,7 @@ func TestMonitorUpdate_ZeroLeaveDaysAndSynchronousRefresh(t *testing.T) {
 		"lng":        102.78035,
 		"crs":        "gcj02",
 		"criteria": map[string]any{
-			"months":            []int{11},
+			"months":            upcomingWindowMonths(45),
 			"max_leave_days":    1,
 			"min_duration_days": 2,
 			"max_duration_days": 2,
@@ -199,7 +219,7 @@ func TestMonitorUpdate_ZeroLeaveDaysAndSynchronousRefresh(t *testing.T) {
 	// 2. PATCH update with max_leave_days = 0
 	patchBody := map[string]any{
 		"criteria": map[string]any{
-			"months":            []int{11},
+			"months":            upcomingWindowMonths(45),
 			"max_leave_days":    0,
 			"min_duration_days": 2,
 			"max_duration_days": 2,

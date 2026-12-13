@@ -76,7 +76,7 @@ func (e *Evaluator) EvaluateMonitor(
 		for step := 0; step < win.DurationDays; step++ {
 			d := win.StartDate.AddDate(0, 0, step)
 			_, illum, phaseName := MoonPhase(d)
-			coreHours, _ := GalacticCoreHours(d, m.Lat)
+			coreHours := GalacticCoreHoursAt(d, m.Lat, m.Lng)
 			totalIllum += illum
 			totalGalacticHours += coreHours
 			if bestPhaseName == "" || illum < totalIllum/float64(step+1) {
@@ -135,6 +135,10 @@ func (e *Evaluator) EvaluateMonitor(
 		var aodVal *float64
 		var seeingVal *float64
 		var transparencyVal *float64
+		var nightProfile weather.NightCloudProfile
+		var astroBrief weather.DayAstro
+		var hasAstroBrief bool
+		var glowEvening, glowMorning weather.IndexResult
 		weatherSummary := "超出预报范围 (待临近观测)"
 
 		daysFromNow := int(win.StartDate.Sub(now).Hours() / 24)
@@ -152,6 +156,28 @@ func (e *Evaluator) EvaluateMonitor(
 			snap, err := e.weatherSvc.Weather(ctx, weather.ProviderAuto, wReq)
 			if err == nil && snap.Available {
 				hasRealWeather = true
+
+				// 天文事件与夜间分层云量来自逐时详情，是观星/霞光判断的唯一可信依据。
+				// 日汇总快照只有"全天平均云量"，会把"白天多云、夜里晴"的良夜误判为不宜。
+				if m.Criteria.StargazingMode || m.Criteria.GlowMode {
+					detail, derr := e.weatherSvc.WeatherDetail(ctx, weather.ProviderAuto, weather.DetailRequest{
+						Location:  wReq.Location,
+						LocalDate: wReq.LocalDate,
+						Timezone:  wReq.Timezone,
+						Days:      1,
+					})
+					if derr == nil && detail.Available && len(detail.Days) > 0 {
+						astroBrief = detail.Days[0]
+						hasAstroBrief = true
+						nightProfile = weather.BuildNightCloudProfile(detail.Hours, astroBrief)
+						if m.Criteria.GlowMode {
+							dayHours := weather.HoursForDate(detail.Hours, astroBrief.Date)
+							glowEvening = weather.GlowIndex(dayHours, astroBrief, false)
+							glowMorning = weather.GlowIndex(dayHours, astroBrief, true)
+						}
+					}
+				}
+
 				if snap.TempMinC != nil {
 					tMin := *snap.TempMinC
 					tempMin = &tMin
@@ -242,13 +268,28 @@ func (e *Evaluator) EvaluateMonitor(
 					}
 				}
 
+				// 星空模式下优先使用夜间分层云量：这是决定能否看到星空的关键量，
+				// 全天平均云量会把"白天多云、夜里晴"的良夜误杀。
+				useNightCloud := m.Criteria.StargazingMode && nightProfile.HasData
+				if useNightCloud {
+					weighted := nightProfile.Low*0.55 + nightProfile.Mid*0.28 + nightProfile.High*0.12
+					cloudAvg = &weighted
+					// 降水同样只看夜间：日汇总的"全天现象"来自另一家数据源时，
+					// 常出现"白天小雨、夜里万里无云"的情形，用全天现象硬性压分会误杀良夜。
+					if nightProfile.PrecipProb != nil {
+						rainAvg = nightProfile.PrecipProb
+					}
+				}
+
 				// 科学定量打分: 云量与降水概率线性扣分
 				cVal := *cloudAvg
 				rVal := *rainAvg
 				ws := 100.0 - (cVal * 0.45) - (rVal * 0.45)
 
-				// 降水惩罚
-				if isRainSnow || rVal >= 50.0 {
+				// 降水惩罚。星空模式下全天天气现象不再单独触发硬性压制——
+				// 夜间降水概率已经计入 rVal，再叠加全天现象会二次惩罚。
+				nightRainWet := useNightCloud && nightProfile.PrecipProb != nil && *nightProfile.PrecipProb >= 50
+				if (isRainSnow && !useNightCloud) || nightRainWet || rVal >= 50.0 {
 					ws = math.Min(ws, 25.0)
 				}
 
@@ -264,21 +305,33 @@ func (e *Evaluator) EvaluateMonitor(
 					ws = math.Max(10.0, ws-15.0) // 重度气溶胶厚度扣分
 				}
 
+				// 霞光模式：以霞光指数（概率与质量各占一半）替换通用天气分。
+				// 通用分回答"这天适合出门吗"，霞光分回答"这天适合拍霞吗"，二者不可混用。
+				if m.Criteria.GlowMode && glowEvening.Available && glowEvening.Probability != nil {
+					glowScore := (float64(glowEvening.Score) + float64(*glowEvening.Probability)) / 2
+					ws = math.Round(math.Max(5.0, math.Min(100.0, glowScore))*10) / 10
+				}
+
 				ws = math.Round(math.Max(5.0, math.Min(100.0, ws))*10) / 10
 				weatherScore = &ws
 
-				// 组织人类可读摘要
+				// 组织人类可读摘要。分类必须与打分口径一致：
+				// 星空模式用的是夜间数据，摘要就不能再用全天现象下"有降水"的结论。
 				var conditionCategory string
-				if isSunny || cVal <= 25.0 {
-					conditionCategory = "晴空少云"
-				} else if isRainSnow || rVal >= 50.0 {
+				switch {
+				case rVal >= 50.0 || (isRainSnow && !useNightCloud):
 					conditionCategory = "有降水"
-				} else {
+				case isSunny || cVal <= 25.0:
+					conditionCategory = "晴空少云"
+				default:
 					conditionCategory = "多云适宜"
 				}
 				detailDesc := snap.Condition
 				if visKm != nil && *visKm > 0 {
 					detailDesc = fmt.Sprintf("%s, 能见度%.0fkm", detailDesc, *visKm)
+				}
+				if useNightCloud {
+					detailDesc = fmt.Sprintf("夜间低云%.0f%%/中云%.0f%%/高云%.0f%%", nightProfile.Low, nightProfile.Mid, nightProfile.High)
 				}
 				weatherSummary = fmt.Sprintf("%s (%s)", conditionCategory, detailDesc)
 			} else {
@@ -318,10 +371,12 @@ func (e *Evaluator) EvaluateMonitor(
 		} else {
 			// Adverse weather (rain/snow/severe, weatherScore <= 35) or exceeding user limits enforces LevelWaiting
 			isAdverseWeather := weatherScore != nil && *weatherScore <= 35
-			isStargazingUnfit := m.Criteria.StargazingMode && (
-				(visKm != nil && *visKm < 8.0) ||
-					(aodVal != nil && *aodVal > 0.55) ||
-					(transparencyVal != nil && *transparencyVal >= 5.0))
+			isStargazingUnfit := m.Criteria.StargazingMode && ((visKm != nil && *visKm < 8.0) ||
+				(aodVal != nil && *aodVal > 0.55) ||
+				(transparencyVal != nil && *transparencyVal >= 5.0) ||
+				// 夜间低云超过 70% 时基本无法看到星空，直接判为待观察，
+				// 避免高权重低云被中高云的"良好"数值稀释。
+				(nightProfile.HasData && nightProfile.Low > 70))
 			if isAdverseWeather || isStargazingUnfit ||
 				(cloudAvg != nil && m.Criteria.MaxCloudCover > 0 && int(*cloudAvg) > m.Criteria.MaxCloudCover) ||
 				(rainAvg != nil && m.Criteria.MaxRainProb > 0 && int(*rainAvg) > m.Criteria.MaxRainProb) {
@@ -394,6 +449,7 @@ func (e *Evaluator) EvaluateMonitor(
 				AOD:               aodVal,
 				Seeing:            seeingVal,
 				Transparency:      transparencyVal,
+				NightHours:        nightProfile.NightHours,
 				Scores: FactorScores{
 					AstroScore:    astroScore,
 					WeatherScore:  weatherScore,
@@ -402,6 +458,32 @@ func (e *Evaluator) EvaluateMonitor(
 				},
 			},
 			EvaluatedAt: now,
+		}
+		// 只有确实取到了当日的逐时详情，才对外声明天文时刻，避免给出空字符串误导 UI。
+		if hasAstroBrief {
+			eval.Details.Sunrise = astroBrief.Sunrise
+			eval.Details.Sunset = astroBrief.Sunset
+			eval.Details.GoldenEvening = astroBrief.GoldenEvening
+			eval.Details.BlueEvening = astroBrief.BlueEvening
+			eval.Details.MoonRise = astroBrief.MoonRise
+			eval.Details.MoonSet = astroBrief.MoonSet
+			eval.Details.GalacticWindow = astroBrief.GalacticWindow
+		}
+		if nightProfile.HasData {
+			low, mid, high := nightProfile.Low, nightProfile.Mid, nightProfile.High
+			eval.Details.NightCloudLow = &low
+			eval.Details.NightCloudMid = &mid
+			eval.Details.NightCloudHigh = &high
+		}
+		if glowEvening.Available {
+			score := glowEvening.Score
+			eval.Details.GlowEveningScore = &score
+			eval.Details.GlowEveningProbability = glowEvening.Probability
+		}
+		if glowMorning.Available {
+			score := glowMorning.Score
+			eval.Details.GlowMorningScore = &score
+			eval.Details.GlowMorningProbability = glowMorning.Probability
 		}
 		evaluations = append(evaluations, eval)
 	}

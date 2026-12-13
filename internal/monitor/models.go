@@ -14,13 +14,14 @@ const (
 )
 
 type MonitorCriteria struct {
-	Months          []int `json:"months,omitempty"`            // 适游月份 1-12
-	StargazingMode  bool  `json:"stargazing_mode"`            // 是否开启星空/银河摄影模式
-	MaxLeaveDays    int   `json:"max_leave_days"`              // 可接受请假天数 (0=纯周末/节假日)
-	MaxCloudCover   int   `json:"max_cloud_cover"`             // 最高允许云量百分比 (0-100, 默认30)
-	MaxRainProb     int   `json:"max_rain_prob"`               // 最高允许降水概率百分比 (0-100, 默认20)
-	MinDurationDays int   `json:"min_duration_days"`           // 期望最短行程天数 (默认2)
-	MaxDurationDays int   `json:"max_duration_days"`           // 期望最长行程天数 (默认4)
+	Months          []int `json:"months,omitempty"`  // 适游月份 1-12
+	StargazingMode  bool  `json:"stargazing_mode"`   // 是否开启星空/银河摄影模式
+	GlowMode        bool  `json:"glow_mode"`         // 是否开启霞光摄影模式（朝霞/晚霞）
+	MaxLeaveDays    int   `json:"max_leave_days"`    // 可接受请假天数 (0=纯周末/节假日)
+	MaxCloudCover   int   `json:"max_cloud_cover"`   // 最高允许云量百分比 (0-100, 默认30)
+	MaxRainProb     int   `json:"max_rain_prob"`     // 最高允许降水概率百分比 (0-100, 默认20)
+	MinDurationDays int   `json:"min_duration_days"` // 期望最短行程天数 (默认2)
+	MaxDurationDays int   `json:"max_duration_days"` // 期望最长行程天数 (默认4)
 }
 
 type FactorScores struct {
@@ -47,6 +48,28 @@ type EvaluationDetails struct {
 	Seeing            *float64     `json:"seeing,omitempty"`
 	Transparency      *float64     `json:"transparency,omitempty"`
 	Scores            FactorScores `json:"scores"`
+
+	// 夜间分层云量：观星与霞光判断的唯一可信依据。为 nil 表示确实没有夜间数据，
+	// 而不是"夜间无云"——UI 必须区分这两种状态。
+	NightCloudLow  *float64 `json:"night_cloud_low,omitempty"`
+	NightCloudMid  *float64 `json:"night_cloud_mid,omitempty"`
+	NightCloudHigh *float64 `json:"night_cloud_high,omitempty"`
+	NightHours     int      `json:"night_hours,omitempty"`
+
+	// 天文标量，便于 UI 直接展示而无需再次请求。
+	Sunrise        string `json:"sunrise,omitempty"`
+	Sunset         string `json:"sunset,omitempty"`
+	GoldenEvening  string `json:"golden_evening,omitempty"`
+	BlueEvening    string `json:"blue_evening,omitempty"`
+	MoonRise       string `json:"moon_rise,omitempty"`
+	MoonSet        string `json:"moon_set,omitempty"`
+	GalacticWindow string `json:"galactic_window,omitempty"`
+
+	// 霞光指数（实验性）：概率与质量分开记录，glow_mode 下参与评分。
+	GlowEveningScore       *int `json:"glow_evening_score,omitempty"`
+	GlowEveningProbability *int `json:"glow_evening_probability,omitempty"`
+	GlowMorningScore       *int `json:"glow_morning_score,omitempty"`
+	GlowMorningProbability *int `json:"glow_morning_probability,omitempty"`
 }
 type Monitor struct {
 	ID         string          `json:"id"`

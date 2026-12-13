@@ -71,9 +71,33 @@ type WeatherSnapshot struct {
 	AOD              *float64   `json:"aod,omitempty"`
 	Seeing           *float64   `json:"seeing,omitempty"`
 	Transparency     *float64   `json:"transparency,omitempty"`
-	FetchedAt        time.Time  `json:"fetched_at"`
-	ExpiresAt        time.Time  `json:"expires_at"`
-	Available        bool       `json:"available"`
+
+	// 天文标量：由 weather.Service 在返回前统一注入，与具体 Provider 无关。
+	// 这些字段体积很小（每点约 200 字节），可安全持久化进 Trip 文档，
+	// 让列表、地图气泡与海报无需额外请求即可展示日出日落与月相。
+	Sunrise          string   `json:"sunrise,omitempty"`
+	Sunset           string   `json:"sunset,omitempty"`
+	SolarNoon        string   `json:"solar_noon,omitempty"`
+	GoldenEvening    string   `json:"golden_evening,omitempty"`
+	BlueEvening      string   `json:"blue_evening,omitempty"`
+	GoldenMorning    string   `json:"golden_morning,omitempty"`
+	BlueMorning      string   `json:"blue_morning,omitempty"`
+	AstroDusk        string   `json:"astro_dusk,omitempty"`
+	AstroDawn        string   `json:"astro_dawn,omitempty"`
+	MoonPhaseName    string   `json:"moon_phase_name,omitempty"`
+	MoonIllumination *float64 `json:"moon_illumination,omitempty"`
+	MoonRise         string   `json:"moon_rise,omitempty"`
+	MoonSet          string   `json:"moon_set,omitempty"`
+	GalacticHours    *float64 `json:"galactic_hours,omitempty"`
+	GalacticWindow   string   `json:"galactic_window,omitempty"`
+
+	// StarRating 是 0-100 的观星参考分，含义见 indices.go。
+	// 仅在提供逐时数据的场景下计算；日汇总快照可以为空。
+	StarRating *int `json:"star_rating,omitempty"`
+
+	FetchedAt time.Time `json:"fetched_at"`
+	ExpiresAt time.Time `json:"expires_at"`
+	Available bool      `json:"available"`
 }
 
 type Provider interface {

@@ -160,6 +160,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/maps/reverse-geocode", s.reverseGeocode)
 	mux.HandleFunc("POST /api/v1/maps/route", s.route)
 	mux.HandleFunc("POST /api/v1/maps/weather", s.weather)
+	mux.HandleFunc("GET /api/v1/weather/detail", s.weatherDetail)
+	mux.HandleFunc("GET /api/v1/monitors/{id}/weather-detail", s.monitorWeatherDetail)
 	mux.HandleFunc("POST /api/v1/maps/navigation", s.navigation)
 	mux.HandleFunc("POST /api/v1/shares", s.createShare)
 	mux.HandleFunc("POST /api/v1/shares/{id}/revoke", s.revokeShare)

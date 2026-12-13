@@ -5,7 +5,7 @@ import {
 } from '@ionic/vue'
 import BMapLoader from '@baidumap/jsapi-loader'
 import AMapLoader from '@amap/amap-jsapi-loader'
-import { addOutline, chevronBackOutline, notificationsOutline, radioOutline, chevronDownOutline, chevronForwardOutline, chevronUpOutline, closeOutline, cloudOfflineOutline, copyOutline, createOutline, eyeOffOutline, eyeOutline, footstepsOutline, imageOutline, linkOutline, logInOutline, mapOutline, menuOutline, navigateOutline, partlySunnyOutline, refreshOutline, searchOutline, settingsOutline, sunnyOutline } from 'ionicons/icons'
+import { addOutline, chevronBackOutline, notificationsOutline, radioOutline, chevronDownOutline, chevronForwardOutline, chevronUpOutline, closeOutline, cloudOfflineOutline, copyOutline, createOutline, eyeOffOutline, eyeOutline, footstepsOutline, imageOutline, linkOutline, logInOutline, mapOutline, menuOutline, navigateOutline, partlySunnyOutline, refreshOutline, searchOutline, settingsOutline, sunnyOutline, timeOutline } from 'ionicons/icons'
 import MarkdownIt from 'markdown-it'
 import DOMPurify from 'dompurify'
 import PrototypePreview from './PrototypePreview.vue'
@@ -15,6 +15,7 @@ import TripPosterModal from './TripPosterModal.vue'
 import TripAnimationModal from './TripAnimationModal.vue'
 import TravelRadarView, { type EvaluationItem, type MonitorItem } from './TravelRadarView.vue'
 import MonitorEditModal, { type MonitorFormData } from './MonitorEditModal.vue'
+import WeatherDetailSheet from './WeatherDetailSheet.vue'
 import BrandLogo from './BrandLogo.vue'
 import MapLoadingState from './MapLoadingState.vue'
 import ShareBundleDialog from './ShareBundleDialog.vue'
@@ -212,6 +213,10 @@ const selectedLegId = ref('')
 const searchParentStopId = ref('')
 const weatherLoading = ref(false)
 const weatherBatchLoading = ref(false)
+// 逐时气象详情：纯只读，不写入 Trip 文档、不产生 revision。
+type WeatherDetailTarget = { lat: number; lng: number; crs: string; date: string; timezone: string }
+const weatherDetailTarget = ref<WeatherDetailTarget | null>(null)
+const weatherDetailPlace = ref('')
 const weatherBatchMessage = ref('')
 const descriptionEditing = ref(false)
 const descriptionDraft = ref('')
@@ -462,6 +467,10 @@ const collaborationFailure = ref('')
 const currentUser = ref<CurrentUser | null>(null)
 const isAdmin = computed(() => currentUser.value?.is_admin === true)
 const readOnlyView = computed(() => shareMode || Boolean(historyView.value) || (collaborationMode && !collaborationReady.value) || (!collaborationMode && selected.value !== null && !isAdmin.value && selected.value.can_edit !== true))
+// 逐时气象走需要登录会话的 /api/v1/weather/detail：
+// 分享页与共创页都是匿名凭据（credentials: 'omit'），调用只会拿到 401。
+// 因此只在这两类场景之外暴露入口，避免用户点到必然失败的按钮。
+const canOpenWeatherDetail = computed(() => !shareMode && !collaborationMode)
 const ownerWorkspace = computed(() => !shareMode && !collaborationMode && !historyView.value)
 const historyTitle = computed(() => historyView.value?.title || selected.value?.title || tripDocument.value?.title || '行程地图')
 const historyDateRange = computed(() => historyView.value ? formatDateRange(historyView.value.start_date, historyView.value.end_date) : selected.value ? formatDateRange(selected.value.start_date, selected.value.end_date) : tripDateRangeFor(tripDocument.value).start ? formatDateRange(tripDateRangeFor(tripDocument.value).start, tripDateRangeFor(tripDocument.value).end) : '')
@@ -4299,6 +4308,20 @@ async function handleRadarMonitorSelected(monitorID: string | null) {
   if (item) focusRadarMapOnMonitor(item)
 }
 
+// onRadarWeatherDetailRequested 打开时机雷达监控点的逐时气象详情。
+// 雷达来自景点监控而非 Trip，因此时区固定用 Asia/Shanghai 与评估器一致。
+function onRadarWeatherDetailRequested(value: { monitor: MonitorItem; date: string }) {
+  if (!value?.monitor || !canOpenWeatherDetail.value) return
+  weatherDetailPlace.value = value.monitor.place_name || ''
+  weatherDetailTarget.value = {
+    lat: value.monitor.lat,
+    lng: value.monitor.lng,
+    crs: value.monitor.crs || 'wgs84',
+    date: value.date || value.monitor.latest_evaluation?.window_start || localDateInTimezone(Date.now(), 'Asia/Shanghai'),
+    timezone: 'Asia/Shanghai',
+  }
+}
+
 function handleRadarWindowSelected(value: { monitorID: string; evaluation: EvaluationItem | null }) {
   selectedRadarMonitorID.value = value.monitorID
   selectedRadarEvaluation.value = value.evaluation
@@ -6586,6 +6609,27 @@ async function refreshTripWeather() {
   } finally { weatherBatchLoading.value = false }
 }
 
+// openWeatherDetailForStop 打开某个规划点的逐时气象详情。
+// 只读端点：不修改 Trip、不需要编辑权限，因此分享/历史视图也可用。
+function openWeatherDetailForStop(stop: Stop | SubStop | null) {
+  if (!stop) return
+  const point = pointFor(stop)
+  if (!point) { error.value = '该规划点缺少可靠坐标，无法查询逐时气象'; return }
+  const day = dayForStop(stop)
+  const date = day?.date || ''
+  if (!date) { error.value = '无法确定该规划点所属日期'; return }
+  weatherDetailPlace.value = stop.title || ''
+  weatherDetailTarget.value = {
+    lat: point.lat,
+    lng: point.lng,
+    crs: point.crs,
+    date,
+    timezone: tripDocument.value?.timezone || 'UTC',
+  }
+}
+
+function closeWeatherDetail() { weatherDetailTarget.value = null; weatherDetailPlace.value = '' }
+
 async function refreshWeather() {
   if (weatherBatchLoading.value) return
   if (readOnlyView.value || !selected.value || !tripDocument.value || !selectedTarget.value) { error.value = '请先选择一个有坐标的规划点'; return }
@@ -7477,6 +7521,7 @@ onUnmounted(() => {
                 @visible-monitors-changed="handleVisibleRadarMonitorsChanged"
                 @monitor-selected="handleRadarMonitorSelected"
                 @window-selected="handleRadarWindowSelected"
+                @weather-detail-requested="onRadarWeatherDetailRequested"
               />
             </aside>
           </section>
@@ -7613,6 +7658,9 @@ onUnmounted(() => {
                       <span v-if="weatherDetails(selectedTarget || selectedStop)?.provider">{{ weatherDetails(selectedTarget || selectedStop)?.provider }} · </span>更新于 {{ weatherUpdatedAt(selectedTarget || selectedStop) }}
                     </small>
                   </span>
+                  <button v-if="canOpenWeatherDetail" class="detail-weather-more" type="button" :disabled="!pointFor(selectedTarget || selectedStop)" @click="openWeatherDetailForStop(selectedTarget || selectedStop)">
+                    <IonIcon :icon="timeOutline" aria-hidden="true" /><span>逐时气象</span>
+                  </button>
                   <button v-if="!readOnlyView" type="button" :disabled="weatherLoading || weatherBatchLoading || !pointFor(selectedTarget || selectedStop)" @click="refreshWeather">{{ weatherLoading ? '查询中…' : '刷新' }}</button>
                 </div>
                 <section v-if="!selectedSubStop" class="detail-section"><div class="section-title-row"><h2>子规划点 <span>{{ selectedStop.children?.length || 0 }}</span></h2><button v-if="!readOnlyView" class="text-action" type="button" @click="openChildSearch(selectedStop)">添加</button></div><p v-if="selectedStop.children?.length" class="detail-section-help">点击子点进入下一层，返回箭头会回到主规划点。</p><div v-if="selectedStop.children?.length" class="detail-child-list"><button v-for="child in selectedStop.children" :key="child.id" type="button" class="detail-child-row" @click="selectSubStop(child, selectedStop)"><span class="child-number">{{ child.sequence }}</span><span><strong>{{ child.title }}</strong><small>{{ stopDate(child) }} · {{ child.address || '地址待补充' }}</small><span class="planning-point-badge-row"><em class="planning-point-kind-badge" :style="{ '--kind-color': planningPointCategoryColor(child.kind) }">{{ planningPointCategoryLabel(child.kind) }}</em><em class="stop-location-badge" :class="{ missing: !pointFor(child) }">{{ locationStatus(child) }}</em></span></span><span>›</span></button></div><button v-if="!readOnlyView" class="add-place-action" type="button" @click="openChildSearch(selectedStop)"><IonIcon :icon="searchOutline" /> 添加子规划点</button></section>
@@ -8657,6 +8705,12 @@ onUnmounted(() => {
         :api-fetch="apiFetch"
         @close="monitorEditModalOpen = false"
         @save="handleSaveMonitor"
+      />
+      <WeatherDetailSheet
+        :point="weatherDetailTarget"
+        :place-name="weatherDetailPlace"
+        :api-fetch="apiFetch"
+        @close="closeWeatherDetail"
       />
     </IonApp>
 </template>

@@ -13,8 +13,8 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"journeyin/internal/application"
 	"journeyin/internal/domain"
-	"journeyin/internal/monitor"
 	journeymaps "journeyin/internal/maps"
+	"journeyin/internal/monitor"
 	"journeyin/internal/security"
 	"journeyin/internal/store"
 )
@@ -79,20 +79,21 @@ type HistoryGetArgs struct {
 	HistoryID string `json:"history_id"`
 }
 type CreateMonitorArgs struct {
-	PlaceName      string   `json:"place_name"`
-	Title          string   `json:"title,omitempty"`
-	Lat            float64  `json:"lat"`
-	Lng            float64  `json:"lng"`
-	CRS            string   `json:"crs,omitempty"`
-	Months         []int    `json:"months,omitempty"`
-	StargazingMode bool     `json:"stargazing_mode,omitempty"`
-	MaxLeaveDays   int      `json:"max_leave_days,omitempty"`
-	MaxCloudCover  int      `json:"max_cloud_cover,omitempty"`
-	MaxRainProb    int      `json:"max_rain_prob,omitempty"`
+	PlaceName       string  `json:"place_name"`
+	Title           string  `json:"title,omitempty"`
+	Lat             float64 `json:"lat"`
+	Lng             float64 `json:"lng"`
+	CRS             string  `json:"crs,omitempty"`
+	Months          []int   `json:"months,omitempty"`
+	StargazingMode  bool    `json:"stargazing_mode,omitempty"`
+	GlowMode        bool    `json:"glow_mode,omitempty"`
+	MaxLeaveDays    int     `json:"max_leave_days,omitempty"`
+	MaxCloudCover   int     `json:"max_cloud_cover,omitempty"`
+	MaxRainProb     int     `json:"max_rain_prob,omitempty"`
 	MinDurationDays int     `json:"min_duration_days,omitempty"`
 	MaxDurationDays int     `json:"max_duration_days,omitempty"`
-	OriginCity     string   `json:"origin_city,omitempty"`
-	MaxBudget      float64  `json:"max_budget,omitempty"`
+	OriginCity      string  `json:"origin_city,omitempty"`
+	MaxBudget       float64 `json:"max_budget,omitempty"`
 }
 
 type ListMonitorsArgs struct {
@@ -168,7 +169,7 @@ func NewServer(app *application.TripService, version string, schema fs.FS) *Serv
 	mcp.AddTool(server, &mcp.Tool{Name: "journeyin.list_trips", Description: "List JourneyIn trips visible to the current connection."}, result.listTrips)
 	mcp.AddTool(server, &mcp.Tool{Name: "journeyin.list_trip_history", Description: "List user-saved read-only history versions for a JourneyIn trip."}, result.listTripHistory)
 	mcp.AddTool(server, &mcp.Tool{Name: "journeyin.get_trip_history", Description: "Read one complete immutable saved JourneyIn Trip history snapshot, including Markdown, days, stops, legs, links, and map data."}, result.getTripHistory)
-	mcp.AddTool(server, &mcp.Tool{Name: "journeyin.create_attraction_monitor", Description: "Create a new attraction opportunity monitor rule with target place name, coordinates, seasonality months, stargazing mode, and holiday constraints. The system automatically monitors future calendar and weather windows to recommend the optimal trip timing."}, result.createAttractionMonitor)
+	mcp.AddTool(server, &mcp.Tool{Name: "journeyin.create_attraction_monitor", Description: "Create a new attraction opportunity monitor rule with target place name, coordinates, seasonality months, stargazing mode, glow (sunrise/sunset) mode, and holiday constraints. The system automatically monitors future calendar and weather windows to recommend the optimal trip timing."}, result.createAttractionMonitor)
 	mcp.AddTool(server, &mcp.Tool{Name: "journeyin.list_attraction_monitors", Description: "List all monitored attraction rules and their latest opportunity evaluations."}, result.listAttractionMonitors)
 	mcp.AddTool(server, &mcp.Tool{Name: "journeyin.get_attraction_monitor", Description: "Get details of an attraction monitor rule, including its upcoming 45-day evaluation timeline of candidate travel windows (lunar phase, weather, holidays, and scores)."}, result.getAttractionMonitor)
 	mcp.AddTool(server, &mcp.Tool{Name: "journeyin.get_radar_opportunities", Description: "Get travel radar summary and currently recommended optimal travel windows across all monitored attractions."}, result.getRadarOpportunities)
@@ -389,6 +390,7 @@ func (s *Server) createAttractionMonitor(ctx context.Context, req *mcp.CallToolR
 		Criteria: monitor.MonitorCriteria{
 			Months:          input.Months,
 			StargazingMode:  input.StargazingMode,
+			GlowMode:        input.GlowMode,
 			MaxLeaveDays:    input.MaxLeaveDays,
 			MaxCloudCover:   input.MaxCloudCover,
 			MaxRainProb:     input.MaxRainProb,
@@ -404,15 +406,15 @@ func (s *Server) createAttractionMonitor(ctx context.Context, req *mcp.CallToolR
 	}
 
 	return nil, map[string]any{
-		"status":      "created",
-		"monitor_id":  m.ID,
-		"title":       m.Title,
-		"place_name":  m.PlaceName,
-		"lat":         m.Lat,
-		"lng":         m.Lng,
-		"crs":         m.CRS,
-		"criteria":    m.Criteria,
-		"message":     "Attraction monitor created successfully. System will automatically evaluate future calendar and weather windows.",
+		"status":     "created",
+		"monitor_id": m.ID,
+		"title":      m.Title,
+		"place_name": m.PlaceName,
+		"lat":        m.Lat,
+		"lng":        m.Lng,
+		"crs":        m.CRS,
+		"criteria":   m.Criteria,
+		"message":    "Attraction monitor created successfully. System will automatically evaluate future calendar and weather windows.",
 	}, nil
 }
 

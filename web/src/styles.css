@@ -1069,6 +1069,11 @@ html.journey-transfer-dialog-open .trip-list-scroll { overflow: hidden !importan
 .weather-metrics-line { color: var(--ink); font-size: 10px; font-weight: 600; opacity: 0.85; }
 .detail-weather small { overflow: hidden; color: var(--muted); font-size: 9px; text-overflow: ellipsis; white-space: nowrap; }
 .detail-weather button { border: 0; color: var(--p); background: transparent; font-size: 10px; font-weight: 900; }
+.detail-weather button:disabled { color: var(--muted); cursor: not-allowed; }
+/* 逐时气象是详情抽屉里的次要主操作：给足触控高度，不与"刷新"抢视觉焦点。 */
+.detail-weather .detail-weather-more { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 4px; min-height: 36px; padding: 0 11px; border: 1px solid color-mix(in srgb, var(--p) 45%, var(--line)); border-radius: 10px; color: var(--p); font-size: 11px; font-weight: 800; white-space: nowrap; background: color-mix(in srgb, var(--p) 7%, transparent); cursor: pointer; }
+.detail-weather .detail-weather-more:hover:not(:disabled) { color: var(--md-on-primary); background: var(--p); }
+.detail-weather .detail-weather-more ion-icon { font-size: 14px; }
 .detail-section { margin-top: 20px; padding-top: 17px; border-top: 1px solid var(--line); }
 .detail-section h2 { margin: 0; color: var(--ink); font-size: 15px; }
 .detail-section h2 span { padding-left: 4px; color: var(--muted); font-size: 11px; }

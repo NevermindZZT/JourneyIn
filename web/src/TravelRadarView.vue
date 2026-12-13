@@ -18,12 +18,27 @@ export interface EvaluationItem {
     aod?: number
     seeing?: number
     transparency?: number
+    night_cloud_low?: number
+    night_cloud_mid?: number
+    night_cloud_high?: number
+    night_hours?: number
+    sunrise?: string
+    sunset?: string
+    golden_evening?: string
+    blue_evening?: string
+    moon_rise?: string
+    moon_set?: string
+    galactic_window?: string
+    glow_evening_score?: number
+    glow_evening_probability?: number
+    glow_morning_score?: number
+    glow_morning_probability?: number
     scores?: { astro_score?: number; weather_score?: number; calendar_score?: number; budget_score?: number }
   }
 }
 export interface MonitorItem {
   id: string; title: string; place_name: string; lat: number; lng: number; crs: string
-  criteria: { months?: number[]; stargazing_mode?: boolean; max_leave_days?: number; max_cloud_cover?: number; max_rain_prob?: number; min_duration_days?: number; max_duration_days?: number }
+  criteria: { months?: number[]; stargazing_mode?: boolean; glow_mode?: boolean; max_leave_days?: number; max_cloud_cover?: number; max_rain_prob?: number; min_duration_days?: number; max_duration_days?: number }
   origin_city?: string; max_budget?: number; enabled: boolean; latest_evaluation?: EvaluationItem
 }
 const props = defineProps<{ apiFetch: (path: string, options?: RequestInit) => Promise<Response> }>()
@@ -35,6 +50,7 @@ const emit = defineEmits<{
   (e: 'visibleMonitorsChanged', monitorIDs: string[]): void
   (e: 'monitorSelected', monitorID: string | null): void
   (e: 'windowSelected', value: { monitorID: string; evaluation: EvaluationItem | null }): void
+  (e: 'weatherDetailRequested', value: { monitor: MonitorItem; date: string }): void
   (e: 'sheetDragStart', event: PointerEvent): void
   (e: 'sheetHeaderClick', event: MouseEvent): void
 }>()
@@ -176,6 +192,36 @@ function levelLabel(level?: EvaluationItem['level']) {
   return '等待评估'
 }
 function levelClass(level?: EvaluationItem['level']) { return level === 'strongly_recommended' ? 'strongly_recommended' : level === 'acceptable' ? 'acceptable' : 'waiting' }
+
+// percentText 把浮点百分比收敛成整数展示。
+// 后端夜间云量是分层加权结果（如 6.380000000000001），直接插值会污染界面。
+function percentText(value?: number | null) {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return '—'
+  return Math.round(value) + '%'
+}
+
+// DETAIL_FORECAST_DAYS 与后端逐时详情窗口一致（Open-Meteo 16 天）。
+const DETAIL_FORECAST_DAYS = 16
+
+// forecastableWindow 判断某个候选窗口的起始日是否还在逐时预报期内。
+// 雷达看的是 45 天视野，其中大部分日子逐时数据根本尚不存在；
+// 若不做区分，用户点进去只会看到"超出预报窗口"，是一个纯死路。
+function forecastableWindow(date?: string): boolean {
+  if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return false
+  const today = new Date()
+  const todayKey = today.getFullYear() + '-' + String(today.getMonth() + 1).padStart(2, '0') + '-' + String(today.getDate()).padStart(2, '0')
+  const diffDays = Math.round((Date.parse(date + 'T00:00:00Z') - Date.parse(todayKey + 'T00:00:00Z')) / 86400000)
+  return diffDays >= 0 && diffDays < DETAIL_FORECAST_DAYS
+}
+
+// requestWeatherDetail 把"逐时气象"入口交给 App.vue 统一打开详情面板。
+// 雷达自身不持有天气详情状态，避免两处面板互相打架。
+function requestWeatherDetail(monitor: MonitorItem | null, date?: string) {
+  if (!monitor) return
+  const target = date || monitor.latest_evaluation?.window_start || ''
+  if (!forecastableWindow(target)) return
+  emit('weatherDetailRequested', { monitor, date: target })
+}
 function showToast(message: string) { toastMsg.value = message; window.setTimeout(() => { if (toastMsg.value === message) toastMsg.value = '' }, 3200) }
 async function triggerEvaluate(item: MonitorItem) {
   evaluatingID.value = item.id; loadError.value = ''
@@ -299,7 +345,26 @@ defineExpose({ loadMonitors, refreshMonitor, selectMonitorFromMap })
           <div class="radar-factor-list">
             <div class="radar-factor-row"><span>月相</span><strong>{{ selectedEvaluation.details.moon_phase_name || '未启用' }}</strong><small>{{ selectedEvaluation.details.moon_illumination != null ? '月面照亮 ' + Math.round(selectedEvaluation.details.moon_illumination * 100) + '%' : '暂无月相数据' }} · 天文 {{ selectedEvaluation.details.scores?.astro_score ?? '—' }}分</small></div>
             <div class="radar-factor-row"><span>银河核心</span><strong>{{ selectedEvaluation.details.galactic_hours ? selectedEvaluation.details.galactic_hours + ' 小时' : '不可见' }}</strong><small>纯黑夜有效时段 · 天文 {{ selectedEvaluation.details.scores?.astro_score ?? '—' }}分</small></div>
-            <div class="radar-factor-row"><span>天气</span><strong>{{ selectedEvaluation.details.weather_condition || '暂无预报' }}</strong><small>{{ selectedEvaluation.details.cloud_cover_avg != null ? '云量 ' + selectedEvaluation.details.cloud_cover_avg + '%' : '云量暂无' }}{{ selectedEvaluation.details.rain_prob_avg != null ? ' · 降水率 ' + selectedEvaluation.details.rain_prob_avg + '%' : '' }} · 气象 {{ selectedEvaluation.details.scores?.weather_score ?? '—' }}分</small></div>
+            <div class="radar-factor-row radar-factor-weather">
+              <span>天气</span>
+              <strong>{{ selectedEvaluation.details.weather_condition || '暂无预报' }}</strong>
+              <small>{{ selectedEvaluation.details.cloud_cover_avg != null ? '云量 ' + percentText(selectedEvaluation.details.cloud_cover_avg) : '云量暂无' }}{{ selectedEvaluation.details.rain_prob_avg != null ? ' · 降水率 ' + percentText(selectedEvaluation.details.rain_prob_avg) : '' }} · 气象 {{ selectedEvaluation.details.scores?.weather_score ?? '—' }}分</small>
+              <button
+                v-if="forecastableWindow(selectedEvaluation.window_start)"
+                class="radar-weather-detail-btn"
+                type="button"
+                :aria-label="'查看 ' + selectedEvaluation.window_start + ' 起的逐时气象与天文详情'"
+                @click="requestWeatherDetail(selectedMonitor, selectedEvaluation.window_start)"
+              >
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+                <span>逐时气象</span>
+              </button>
+              <span v-else class="radar-weather-detail-hint" title="气象模式只提供未来 16 天逐时预报；该窗口需临近再查">
+                临近<br>再查
+              </span>
+            </div>
+            <div v-if="selectedEvaluation.details.night_cloud_low != null || selectedEvaluation.details.sunrise" class="radar-factor-row"><span>夜间与天文</span><strong>{{ selectedEvaluation.details.night_cloud_low != null ? '夜间低云 ' + Math.round(selectedEvaluation.details.night_cloud_low) + '%' : (selectedEvaluation.details.sunrise ? '日出 ' + selectedEvaluation.details.sunrise : '暂无夜间数据') }}</strong><small>{{ selectedEvaluation.details.night_cloud_mid != null ? '中云 ' + Math.round(selectedEvaluation.details.night_cloud_mid) + '%' : '' }}{{ selectedEvaluation.details.night_cloud_high != null ? ' · 高云 ' + Math.round(selectedEvaluation.details.night_cloud_high) + '%' : '' }}{{ selectedEvaluation.details.night_hours ? ' · 统计 ' + selectedEvaluation.details.night_hours + ' 个夜间整点' : '' }}{{ selectedEvaluation.details.sunset ? ' · 日落 ' + selectedEvaluation.details.sunset : '' }}{{ selectedEvaluation.details.golden_evening ? ' · 黄金 ' + selectedEvaluation.details.golden_evening : '' }}</small></div>
+            <div v-if="selectedEvaluation.details.glow_evening_score != null" class="radar-factor-row"><span>霞光（实验性）</span><strong>晚霞 {{ selectedEvaluation.details.glow_evening_score }}分{{ selectedEvaluation.details.glow_evening_probability != null ? ' · 概率 ' + selectedEvaluation.details.glow_evening_probability + '%' : '' }}</strong><small>朝霞 {{ selectedEvaluation.details.glow_morning_score ?? '—' }}分{{ selectedEvaluation.details.glow_morning_probability != null ? ' · 概率 ' + selectedEvaluation.details.glow_morning_probability + '%' : '' }} · 基于分层云量估算，非官方霞光预报</small></div>
             <div v-if="selectedEvaluation.details.visibility_km != null || selectedEvaluation.details.aod != null || selectedEvaluation.details.transparency != null || selectedEvaluation.details.seeing != null" class="radar-factor-row"><span>大气通透 · 天文气象</span><strong>{{ selectedEvaluation.details.visibility_km != null ? '能见度 ' + selectedEvaluation.details.visibility_km + 'km' : (selectedEvaluation.details.transparency != null ? '7Timer 透明度 ' + selectedEvaluation.details.transparency + '级' : '通透良好') }}</strong><small>{{ selectedEvaluation.details.transparency != null ? '7Timer 透明度 ' + selectedEvaluation.details.transparency + '级 · ' : '' }}{{ selectedEvaluation.details.seeing != null ? '视宁度 ' + selectedEvaluation.details.seeing + '级 · ' : '' }}{{ selectedEvaluation.details.aod != null ? '气溶胶 AOD ' + selectedEvaluation.details.aod : (selectedEvaluation.details.visibility_km ? '地表视线极佳' : '') }}</small></div>
             <div class="radar-factor-row"><span>假期</span><strong>{{ selectedEvaluation.details.holiday_name || '周末/工作日窗口' }}</strong><small>{{ selectedEvaluation.details.leave_days_required === 0 ? '无需请假' : '需请假 ' + (selectedEvaluation.details.leave_days_required ?? 0) + ' 天' }} · 日历 {{ selectedEvaluation.details.scores?.calendar_score ?? '—' }}分</small></div>
           </div>
@@ -360,6 +425,15 @@ defineExpose({ loadMonitors, refreshMonitor, selectMonitorFromMap })
 .radar-panel-heading-copy .eyebrow { margin:0; color:var(--p); font-size:9px; font-weight:900; letter-spacing:.1em; }
 .radar-panel-heading h2 { overflow:hidden; margin:0; color:var(--ink); font-size:18px; font-weight:850; text-overflow:ellipsis; white-space:nowrap; }
 .radar-panel-heading-copy p { overflow:hidden; margin:0; color:var(--muted); font-size:10px; text-overflow:ellipsis; white-space:nowrap; }
+/* 天气因素独占整行：逐时入口是主操作，塞在双列网格里会挤成难以点中的小药丸。 */
+.radar-factor-weather { grid-column:1 / -1; display:grid; grid-template-columns:minmax(0,1fr) auto; grid-template-areas:"label action" "value action" "hint action"; align-items:center; column-gap:10px; }
+.radar-factor-weather > span { grid-area:label; }
+.radar-factor-weather > strong { grid-area:value; }
+.radar-factor-weather > small { grid-area:hint; }
+.radar-weather-detail-btn { grid-area:action; display:inline-flex; min-height:40px; flex:0 0 auto; align-items:center; justify-content:center; gap:5px; padding:0 12px; border:1px solid var(--p); border-radius:11px; color:var(--p); background:color-mix(in srgb,var(--p) 8%,transparent); font-size:11px; font-weight:850; white-space:nowrap; cursor:pointer; transition:background .15s ease; }
+.radar-weather-detail-btn:hover,.radar-weather-detail-btn:focus-visible { color:var(--md-on-primary); background:var(--p); }
+.radar-weather-detail-btn svg { flex:0 0 auto; }
+.radar-weather-detail-hint { grid-area:action; display:inline-flex; align-items:center; justify-content:center; min-height:36px; padding:0 10px; border:1px dashed color-mix(in srgb,var(--line) 90%,transparent); border-radius:10px; color:var(--muted); font-size:9.5px; font-weight:800; line-height:1.35; text-align:center; }
 .radar-detail-back,.radar-add-button { display:inline-flex; flex:0 0 auto; align-items:center; justify-content:center; gap:6px; min-height:38px; padding:0 11px; border:1px solid var(--line); border-radius:11px; color:var(--ink); background:var(--surface); font-size:11px; font-weight:800; cursor:pointer; }
 .radar-detail-back { width:38px; padding:0; }
 .radar-add-button { color:var(--md-on-primary); border-color:var(--p); background:var(--p); }

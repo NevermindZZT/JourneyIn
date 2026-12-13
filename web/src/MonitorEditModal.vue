@@ -5,6 +5,7 @@ import UiSelect from './UiSelect.vue'
 export interface MonitorCriteriaData {
   months?: number[]
   stargazing_mode?: boolean
+  glow_mode?: boolean
   max_leave_days?: number
   max_cloud_cover?: number
   max_rain_prob?: number
@@ -42,6 +43,7 @@ const lng = ref<number | ''>('')
 const crs = ref('gcj02')
 const selectedMonths = ref<number[]>([6, 7, 8, 9])
 const stargazingMode = ref(false)
+const glowMode = ref(false)
 const maxLeaveDays = ref(1)
 const maxCloudCover = ref(30)
 const maxRainProb = ref(20)
@@ -151,6 +153,7 @@ watch(() => props.isOpen, (open) => {
       crs.value = props.initialData.crs || 'gcj02'
       selectedMonths.value = props.initialData.criteria?.months?.length ? [...props.initialData.criteria.months] : [5, 6, 7, 8, 9, 10]
       stargazingMode.value = props.initialData.criteria?.stargazing_mode ?? false
+      glowMode.value = props.initialData.criteria?.glow_mode ?? false
       maxLeaveDays.value = typeof props.initialData.criteria?.max_leave_days === 'number' ? props.initialData.criteria.max_leave_days : 1
       maxCloudCover.value = typeof props.initialData.criteria?.max_cloud_cover === 'number' ? props.initialData.criteria.max_cloud_cover : 30
       maxRainProb.value = typeof props.initialData.criteria?.max_rain_prob === 'number' ? props.initialData.criteria.max_rain_prob : 20
@@ -176,6 +179,7 @@ function resetForm() {
   crs.value = 'gcj02'
   selectedMonths.value = [5, 6, 7, 8, 9, 10]
   stargazingMode.value = false
+  glowMode.value = false
   maxLeaveDays.value = 1
   maxCloudCover.value = 30
   maxRainProb.value = 20
@@ -247,6 +251,7 @@ function submit() {
     criteria: {
       months: selectedMonths.value,
       stargazing_mode: stargazingMode.value,
+      glow_mode: glowMode.value,
       max_leave_days: maxLeaveDays.value,
       max_cloud_cover: maxCloudCover.value,
       max_rain_prob: maxRainProb.value,
@@ -441,6 +446,13 @@ function submit() {
         <!-- 4. 天文与气象要求 -->
         <section class="form-section">
           <label class="section-title">天文与气象条件</label>
+          <label class="toggle-card" :class="{ active: glowMode }">
+            <input v-model="glowMode" type="checkbox" />
+            <div class="toggle-info">
+              <strong>开启朝霞/晚霞摄影模式</strong>
+              <small>按黄金时刻的分层云量估算出霞概率与霞光质量；概率与质量分开呈现，属实验性指标，仅供参考</small>
+            </div>
+          </label>
           <label class="toggle-card" :class="{ active: stargazingMode }">
             <input v-model="stargazingMode" type="checkbox" />
             <div class="toggle-info">
