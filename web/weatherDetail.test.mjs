@@ -1,9 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  cloudLayers, dayTabLabel, fetchedAtLabel, hourlyClock, hourlyDate, hoursForDate, isNightHour,
-  providerLabel, splitWindow, temperaturePath, temperatureRange, unavailableReason,
-  weatherIndexLevel, windDirectionLabel,
+  clockMinutes, cloudBarPct, currentHourStamp, dayGroups, dayTabLabel, fetchedAtLabel,
+  hourlyClock, hourlyDate, hoursForDate, isNightHour, matrixHours, metricTone,
+  moonArcPath, moonUpIntervals, providerLabel, splitWindow, sunArcPath, temperatureRange, unavailableReason,
+  weatherIcon, weatherIndexLevel, windDirectionLabel,
 } from './src/weatherDetail.mjs'
 
 test('windDirectionLabel maps degrees to eight Chinese compass points', () => {
@@ -47,28 +48,45 @@ test('hoursForDate filters by local calendar date', () => {
   assert.deepEqual(hoursForDate(null, '2026-12-13'), [])
 })
 
-test('cloudLayers keeps missing values as null instead of zero', () => {
-  const layers = cloudLayers({ cloud_cover_low: 12, cloud_cover_mid: 45 })
-  assert.deepEqual(layers.map(layer => layer.label), ['低云', '中云', '高云'])
-  assert.equal(layers[0].value, 12)
-  assert.equal(layers[1].value, 45)
-  assert.equal(layers[2].value, null)
-  const clamped = cloudLayers({ cloud_cover_low: 400, cloud_cover_mid: -20 })
-  assert.equal(clamped[0].value, 100)
-  assert.equal(clamped[1].value, 0)
+test('clockMinutes converts HH:MM into minutes and rejects garbage', () => {
+  assert.equal(clockMinutes('00:00'), 0)
+  assert.equal(clockMinutes('06:55'), 415)
+  assert.equal(clockMinutes('23:59'), 1439)
+  assert.equal(clockMinutes('24:00'), null)
+  assert.equal(clockMinutes('12:60'), null)
+  assert.equal(clockMinutes('noon'), null)
+  assert.equal(clockMinutes(undefined), null)
 })
 
-test('temperaturePath produces a usable polyline', () => {
+test('matrixHours sorts the timeline and drops unparseable stamps', () => {
   const hours = [
-    { temp_c: 10 }, { temp_c: 12 }, { temp_c: 8 }, { temp_c: 14 },
+    { time: '2026-12-15T00:00' },
+    { time: 'garbage' },
+    { time: '2026-12-13T23:00' },
+    null,
+    { time: '2026-12-14T00:00' },
   ]
-  const path = temperaturePath(hours, 100, 40, 0)
-  assert.equal(path.startsWith('M'), true)
-  assert.equal((path.match(/L/g) || []).length, 3)
-  assert.equal(temperaturePath([], 100, 40), '')
-  assert.equal(temperaturePath([{ temp_c: null }], 100, 40), '')
-  // 单点也应落在中间，而不是贴着左上角。
-  assert.equal(temperaturePath([{ temp_c: 20 }], 100, 40, 0), 'M50.00 20.00')
+  const axis = matrixHours(hours)
+  assert.equal(axis.length, 3)
+  assert.deepEqual(axis.map(point => point.time), [
+    '2026-12-13T23:00', '2026-12-14T00:00', '2026-12-15T00:00',
+  ])
+  assert.deepEqual(matrixHours(null), [])
+})
+
+test('dayGroups keeps contiguous days together and records column offsets', () => {
+  const hours = [
+    { time: '2026-12-13T22:00' }, { time: '2026-12-13T23:00' },
+    { time: '2026-12-14T00:00' }, { time: '2026-12-14T01:00' }, { time: '2026-12-14T02:00' },
+    { time: '2026-12-15T00:00' },
+  ]
+  const groups = dayGroups(hours)
+  assert.equal(groups.length, 3)
+  assert.deepEqual(groups.map(group => group.date), ['2026-12-13', '2026-12-14', '2026-12-15'])
+  assert.deepEqual(groups.map(group => group.hours.length), [2, 3, 1])
+  // 起始列必须累加，之前的实现把每天都算成 0，跳转永远回到第一列。
+  assert.deepEqual(groups.map(group => group.startIndex), [0, 2, 5])
+  assert.deepEqual(dayGroups([]), [])
 })
 
 test('temperatureRange summarises the daily spread', () => {
@@ -122,4 +140,105 @@ test('unavailableReason explains every degradation path', () => {
   assert.match(unavailableReason('beyond_forecast_window'), /16 天/)
   assert.match(unavailableReason('provider_has_no_hourly_detail'), /不支持逐时预报/)
   assert.equal(unavailableReason('totally-unknown'), '逐时气象暂不可用')
+})
+
+test('weatherIcon never draws a sun at night', () => {
+  assert.equal(weatherIcon(0, true), 'sun')
+  assert.equal(weatherIcon(0, false), 'moon')
+  assert.equal(weatherIcon(2, true), 'cloud-sun')
+  assert.equal(weatherIcon(2, false), 'cloud-moon')
+  assert.equal(weatherIcon(3, true), 'cloud')
+  assert.equal(weatherIcon(45, true), 'fog')
+  assert.equal(weatherIcon(53, true), 'drizzle')
+  assert.equal(weatherIcon(65, true), 'rain')
+  assert.equal(weatherIcon(75, true), 'snow')
+  assert.equal(weatherIcon(82, false), 'rain')
+  assert.equal(weatherIcon(96, true), 'thunder')
+  // 缺失天气码时按昼夜兜底，而不是留空。
+  assert.equal(weatherIcon(undefined, false), 'moon')
+})
+
+test('metricTone separates thermal, density and quality ramps', () => {
+  assert.deepEqual(metricTone('temp_c', -8), { kind: 'thermal', level: 0 })
+  assert.deepEqual(metricTone('temp_c', 4), { kind: 'thermal', level: 1 })
+  assert.deepEqual(metricTone('temp_c', 12), { kind: 'thermal', level: 2 })
+  assert.deepEqual(metricTone('temp_c', 20), { kind: 'thermal', level: 3 })
+  assert.deepEqual(metricTone('temp_c', 31), { kind: 'thermal', level: 4 })
+  // 云量：越厚越显眼，但不做"好/坏"判断。
+  assert.deepEqual(metricTone('cloud_cover_pct', 0), { kind: 'density', level: 0 })
+  assert.deepEqual(metricTone('cloud_cover_pct', 100), { kind: 'density', level: 4 })
+  // 能见度是反向档：公里数越大，档位越靠"通透"。
+  assert.deepEqual(metricTone('visibility_km', 30), { kind: 'quality', level: 0 })
+  assert.deepEqual(metricTone('visibility_km', 15), { kind: 'quality', level: 1 })
+  assert.deepEqual(metricTone('visibility_km', 8), { kind: 'quality', level: 2 })
+  assert.deepEqual(metricTone('visibility_km', 4), { kind: 'quality', level: 3 })
+  assert.deepEqual(metricTone('visibility_km', 1), { kind: 'quality', level: 4 })
+  // AOD：数值越大越浑浊。
+  assert.deepEqual(metricTone('aod', 0.05), { kind: 'quality', level: 0 })
+  assert.deepEqual(metricTone('aod', 0.2), { kind: 'quality', level: 1 })
+  assert.deepEqual(metricTone('aod', 0.9), { kind: 'quality', level: 4 })
+  // 缺值与未知字段都必须返回 null，界面才能显示破折号。
+  assert.equal(metricTone('aod', undefined), null)
+  assert.equal(metricTone('aod', null), null)
+  assert.equal(metricTone('unknown_metric', 3), null)
+})
+
+test('cloudBarPct clamps coverage into a 0-100 bar', () => {
+  assert.equal(cloudBarPct(0), 0)
+  assert.equal(cloudBarPct(42.4), 42)
+  assert.equal(cloudBarPct(180), 100)
+  assert.equal(cloudBarPct(-5), 0)
+  assert.equal(cloudBarPct(undefined), null)
+})
+
+test('sunArcPath spans sunrise to sunset in day-minute space', () => {
+  const path = sunArcPath({ sunrise: '06:00', sunset: '18:00' }, 44, 7)
+  assert.match(path, /^M360\.0 /)
+  assert.match(path, /L1080\.0 /)
+  // 端点落在基线（height - padding），顶点抬到 padding。
+  const numbers = path.match(/-?\d+(?:\.\d+)?/g).map(Number)
+  const ys = numbers.filter((value, index) => index % 2 === 1)
+  assert.equal(numbers[0], 360)
+  assert.equal(numbers[1], 37)
+  assert.equal(numbers[numbers.length - 2], 1080)
+  assert.equal(Math.min(...ys), 7)
+  // 极昼/极夜/缺数据时必须返回空串，而不是画一条误导性的直线。
+  assert.equal(sunArcPath({ sunrise: '', sunset: '' }, 44, 7), '')
+  assert.equal(sunArcPath({ sunrise: '18:00', sunset: '06:00' }, 44, 7), '')
+  assert.equal(sunArcPath(null, 44, 7), '')
+})
+
+test('currentHourStamp resolves the current hour in the trip timezone', () => {
+  const now = new Date('2026-12-13T14:35:00Z')
+  assert.equal(currentHourStamp('Asia/Shanghai', now), '2026-12-13T22:00')
+  assert.equal(currentHourStamp('UTC', now), '2026-12-13T14:00')
+  // 跨日：UTC 20:10 在上海已经是次日 04 点。
+  assert.equal(currentHourStamp('Asia/Shanghai', new Date('2026-12-13T20:10:00Z')), '2026-12-14T04:00')
+  // 未给时区时按宿主时区解释，而不是当成 UTC——绝不能整体偏移 8 小时。
+  assert.equal(currentHourStamp('', now), currentHourStamp(Intl.DateTimeFormat().resolvedOptions().timeZone, now))
+  assert.equal(currentHourStamp('Asia/Shanghai', new Date('nope')), '')
+})
+test('moonUpIntervals splits the visibility window when rise and set cross midnight', () => {
+  // 同一天内升起又落下：单段。
+  assert.deepEqual(moonUpIntervals({ moon_rise: '14:09', moon_set: '22:30' }), [[849, 1350]])
+  // 深夜升起、次日凌晨落下：当天应拆成两段，否则曲线会倒着走。
+  assert.deepEqual(moonUpIntervals({ moon_rise: '22:10', moon_set: '09:20' }), [[0, 560], [1330, 1440]])
+  // 缺一半时按已知端点补足到当天边界。
+  assert.deepEqual(moonUpIntervals({ moon_rise: '20:00', moon_set: '' }), [[1200, 1440]])
+  assert.deepEqual(moonUpIntervals({ moon_rise: '', moon_set: '03:00' }), [[0, 180]])
+  assert.deepEqual(moonUpIntervals({ moon_rise: '', moon_set: '' }), [])
+  assert.deepEqual(moonUpIntervals(null), [])
+})
+
+test('moonArcPath emits one subpath per visibility interval', () => {
+  const single = moonArcPath({ moon_rise: '06:00', moon_set: '18:00' }, 56, 26)
+  assert.equal((single.match(/M/g) || []).length, 1)
+  const split = moonArcPath({ moon_rise: '22:10', moon_set: '09:20' }, 56, 26)
+  assert.equal((split.match(/M/g) || []).length, 2)
+  // 零点那一段必须是"月亮已在天上"：起点抬到顶点，而不是从基线升起。
+  assert.match(split, /^M0\.0 26\.00/)
+  // 与太阳弧共用基线：height - 10。
+  assert.match(single, /^M360\.0 46\.00/)
+  assert.equal(moonArcPath({ moon_rise: '', moon_set: '' }, 56, 26), '')
+  assert.equal(moonArcPath(null, 56, 26), '')
 })

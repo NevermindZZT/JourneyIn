@@ -53,11 +53,11 @@ func TestOpenMeteoProvider_Success(t *testing.T) {
 		airResp := openMeteoAirResponse{
 			Hourly: &openMeteoAirHourly{
 				Time:                []string{"2026-09-28T00:00", "2026-09-28T12:00"},
-				PM10:                []float64{25.0, 35.0},
-				PM25:                []float64{12.0, 18.0},
-				AerosolOpticalDepth: []float64{0.20, 0.30},
-				Dust:                []float64{5.0, 7.0},
-				EuropeanAQI:         []float64{30.0, 40.0},
+				PM10:                []*float64{f(25.0), f(35.0)},
+				PM25:                []*float64{f(12.0), f(18.0)},
+				AerosolOpticalDepth: []*float64{f(0.20), f(0.30)},
+				Dust:                []*float64{f(5.0), f(7.0)},
+				EuropeanAQI:         []*float64{f(30.0), f(40.0)},
 			},
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -135,5 +135,53 @@ func TestOpenMeteoProvider_Success(t *testing.T) {
 	}
 	if snap.AQI == nil || *snap.AQI != 35 {
 		t.Errorf("expected AQI 35, got %v", snap.AQI)
+	}
+}
+func TestOpenMeteoProvider_NullAirQualityIsNotZeroed(t *testing.T) {
+	// CAMS 在预报末段返回 null。把 null 当 0 参与均值，会得到 0.20 这种
+	// "空气极洁净"的假读数，直接抬高观星指数与霞光质量。
+	mainServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		resp := openMeteoResponse{
+			Daily: openMeteoDaily{
+				Time:             []string{"2026-12-13"},
+				WeatherCode:      []int{0},
+				Temperature2MMax: []float64{20},
+				Temperature2MMin: []float64{10},
+			},
+			Hourly: &openMeteoHourly{
+				Time:           []string{"2026-12-13T00:00"},
+				Visibility:     []float64{20000},
+				CloudCover:     []float64{0},
+				CloudCoverLow:  []float64{0},
+				CloudCoverMid:  []float64{0},
+				CloudCoverHigh: []float64{0},
+			},
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(resp)
+	}))
+	defer mainServer.Close()
+
+	airServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// 第一小时有值、第二小时缺测：均值必须只按有效小时计算。
+		_, _ = w.Write([]byte(`{"hourly":{"time":["2026-12-13T00:00","2026-12-13T01:00"],"aerosol_optical_depth":[0.4,null],"pm2_5":[null,null],"pm10":[null,null],"european_aqi":[null,null]}}`))
+	}))
+	defer airServer.Close()
+
+	p := NewOpenMeteoProvider()
+	p.SetBaseURL(mainServer.URL)
+	p.SetAirQualityBaseURL(airServer.URL)
+	snap, err := p.Weather(context.Background(), WeatherRequest{
+		Location:  GeoPoint{Lat: 30.25, Lng: 120.15, CRS: CRSWGS84},
+		LocalDate: "2026-12-13",
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if snap.AOD == nil || *snap.AOD != 0.4 {
+		t.Errorf("AOD = %v, want 0.4 (null must not be averaged in)", snap.AOD)
+	}
+	if snap.PM25 != nil {
+		t.Errorf("PM25 = %v, want nil when every hour is missing", *snap.PM25)
 	}
 }

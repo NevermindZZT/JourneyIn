@@ -66,7 +66,7 @@ const detailCacheCategory = "weather_detail"
 // detailCacheVersion 参与缓存键计算。
 // 指数算法或字段语义发生变化时递增它，让旧缓存自动失效——
 // 否则升级后的一段时间里，界面仍会渲染上一版算法产出的分数与文案。
-const detailCacheVersion = "v2"
+const detailCacheVersion = "v4"
 
 // fetchDetail 按能力选择 Provider，必要时回落到 Open-Meteo。
 func (s *Service) fetchDetail(ctx context.Context, providerID ProviderID, request DetailRequest) (ForecastDetail, error) {
@@ -80,6 +80,10 @@ func (s *Service) fetchDetail(ctx context.Context, providerID ProviderID, reques
 	// 否则用户只会看到含糊的"暂无气象源可用"，无法知道换一天再查就好。
 	reason := ""
 	recordReason := func(candidate string) {
+		// 空原因不带信息，记录下来只会让后面更具体的失败原因无法落位。
+		if candidate == "" {
+			return
+		}
 		switch candidate {
 		case "beyond_forecast_window", "historical_date_out_of_range":
 			reason = candidate
@@ -97,7 +101,12 @@ func (s *Service) fetchDetail(ctx context.Context, providerID ProviderID, reques
 		}
 		detailProvider, ok := provider.(DetailProvider)
 		if !ok {
-			recordReason("provider_has_no_hourly_detail")
+			// 不具备逐时能力的适配器不得污染失败原因：自动模式下真正有意义的是
+			// "有能力的源为什么失败"。只有用户显式点名该 Provider 时，才如实
+			// 告知它不支持逐时预报。
+			if id == resolved && resolved != ProviderAuto {
+				recordReason("provider_has_no_hourly_detail")
+			}
 			return ForecastDetail{Provider: id, Available: false, Reason: "provider_has_no_hourly_detail"}, false
 		}
 		detail, err := detailProvider.WeatherDetail(ctx, request)

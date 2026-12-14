@@ -110,12 +110,14 @@ type openMeteoAirResponse struct {
 }
 
 type openMeteoAirHourly struct {
-	Time                []string  `json:"time"`
-	PM10                []float64 `json:"pm10"`
-	PM25                []float64 `json:"pm2_5"`
-	AerosolOpticalDepth []float64 `json:"aerosol_optical_depth"`
-	Dust                []float64 `json:"dust"`
-	EuropeanAQI         []float64 `json:"european_aqi"`
+	// 全部用指针接收：CAMS 在预报末段会返回 null，
+	// 直接解成 float64 会把 null 变成 0，把"缺测"读成"空气极洁净"。
+	Time                []string   `json:"time"`
+	PM10                []*float64 `json:"pm10"`
+	PM25                []*float64 `json:"pm2_5"`
+	AerosolOpticalDepth []*float64 `json:"aerosol_optical_depth"`
+	Dust                []*float64 `json:"dust"`
+	EuropeanAQI         []*float64 `json:"european_aqi"`
 }
 
 func (p *OpenMeteoProvider) Weather(ctx context.Context, request WeatherRequest) (WeatherSnapshot, error) {
@@ -171,11 +173,14 @@ func (p *OpenMeteoProvider) Weather(ctx context.Context, request WeatherRequest)
 	var airPayload *openMeteoAirResponse
 	airBaseURL := p.AirQualityBaseURL()
 	airParams := url.Values{
-		"latitude":      {fmt.Sprintf("%.4f", wgsLat)},
-		"longitude":     {fmt.Sprintf("%.4f", wgsLng)},
-		"hourly":        {"pm10,pm2_5,aerosol_optical_depth,dust,european_aqi"},
-		"timezone":      {tz},
-		"forecast_days": {"16"},
+		"latitude":  {fmt.Sprintf("%.4f", wgsLat)},
+		"longitude": {fmt.Sprintf("%.4f", wgsLng)},
+		"hourly":    {"pm10,pm2_5,aerosol_optical_depth,dust,european_aqi"},
+		"timezone":  {tz},
+		// 空气成分预报只到 7 天，给 16 会整段 400，AOD / PM2.5 全部变空。
+		"forecast_days": {fmt.Sprintf("%d", airQualityForecastDays)},
+		// 顺带补最近 5 天的历史，方便复盘前一晚的观星条件。
+		"past_days": {"5"},
 	}
 	airReq, airErr := http.NewRequestWithContext(ctx, http.MethodGet, airBaseURL+"?"+airParams.Encode(), nil)
 	if airErr == nil {
@@ -320,32 +325,52 @@ func (p *OpenMeteoProvider) Weather(ctx context.Context, request WeatherRequest)
 		var aqiVal *int
 		if airPayload != nil && airPayload.Hourly != nil && len(airPayload.Hourly.Time) > 0 {
 			var aodSum, pm25Sum, pm10Sum, aqiSum float64
-			airCount := 0
+			aodCount, pm25Count, pm10Count, aqiCount := 0, 0, 0, 0
 			for aIdx, aTime := range airPayload.Hourly.Time {
-				if strings.HasPrefix(aTime, targetDate) {
-					airCount++
-					if aIdx < len(airPayload.Hourly.AerosolOpticalDepth) {
-						aodSum += airPayload.Hourly.AerosolOpticalDepth[aIdx]
+				if !strings.HasPrefix(aTime, targetDate) {
+					continue
+				}
+				// 逐项独立计数：各成分的可用小时数并不相同，
+				// 用一个公共分母会把缺测折算成 0 再拉低均值。
+				if aIdx < len(airPayload.Hourly.AerosolOpticalDepth) {
+					if v := airPayload.Hourly.AerosolOpticalDepth[aIdx]; v != nil {
+						aodSum += *v
+						aodCount++
 					}
-					if aIdx < len(airPayload.Hourly.PM25) {
-						pm25Sum += airPayload.Hourly.PM25[aIdx]
+				}
+				if aIdx < len(airPayload.Hourly.PM25) {
+					if v := airPayload.Hourly.PM25[aIdx]; v != nil {
+						pm25Sum += *v
+						pm25Count++
 					}
-					if aIdx < len(airPayload.Hourly.PM10) {
-						pm10Sum += airPayload.Hourly.PM10[aIdx]
+				}
+				if aIdx < len(airPayload.Hourly.PM10) {
+					if v := airPayload.Hourly.PM10[aIdx]; v != nil {
+						pm10Sum += *v
+						pm10Count++
 					}
-					if aIdx < len(airPayload.Hourly.EuropeanAQI) {
-						aqiSum += airPayload.Hourly.EuropeanAQI[aIdx]
+				}
+				if aIdx < len(airPayload.Hourly.EuropeanAQI) {
+					if v := airPayload.Hourly.EuropeanAQI[aIdx]; v != nil {
+						aqiSum += *v
+						aqiCount++
 					}
 				}
 			}
-			if airCount > 0 {
-				aod := math.Round((aodSum/float64(airCount))*100) / 100
+			if aodCount > 0 {
+				aod := math.Round((aodSum/float64(aodCount))*100) / 100
 				aodVal = &aod
-				p25 := math.Round((pm25Sum/float64(airCount))*10) / 10
+			}
+			if pm25Count > 0 {
+				p25 := math.Round((pm25Sum/float64(pm25Count))*10) / 10
 				pm25Val = &p25
-				p10 := math.Round((pm10Sum/float64(airCount))*10) / 10
+			}
+			if pm10Count > 0 {
+				p10 := math.Round((pm10Sum/float64(pm10Count))*10) / 10
 				pm10Val = &p10
-				aqi := int(math.Round(aqiSum / float64(airCount)))
+			}
+			if aqiCount > 0 {
+				aqi := int(math.Round(aqiSum / float64(aqiCount)))
 				aqiVal = &aqi
 			}
 		}

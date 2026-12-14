@@ -40,46 +40,44 @@ export function hoursForDate(hours, date) {
   return hours.filter(point => point && hourlyDate(point.time) === date)
 }
 
-const LAYER_KEYS = [
-  { key: 'cloud_cover_low', label: '低云' },
-  { key: 'cloud_cover_mid', label: '中云' },
-  { key: 'cloud_cover_high', label: '高云' },
-]
-
-/**
- * 把逐时点转换为云量堆叠柱所需的百分比。
- * 缺失值返回 null，绝不当作 0 —— 那会显示成"万里无云"。
- */
-export function cloudLayers(point) {
-  if (!point) return LAYER_KEYS.map(layer => ({ key: layer.key, label: layer.label, value: null }))
-  return LAYER_KEYS.map(layer => ({
-    key: layer.key,
-    label: layer.label,
-    value: Number.isFinite(point[layer.key]) ? Math.max(0, Math.min(100, point[layer.key])) : null,
-  }))
+/** 把 "HH:MM" 换算成当日分钟数；非法输入返回 null。 */
+export function clockMinutes(clock) {
+  if (typeof clock !== 'string' || !/^\d{2}:\d{2}$/.test(clock)) return null
+  const hours = Number(clock.slice(0, 2))
+  const minutes = Number(clock.slice(3, 5))
+  if (!Number.isFinite(hours) || !Number.isFinite(minutes)) return null
+  if (hours > 23 || minutes > 59) return null
+  return hours * 60 + minutes
 }
 
-/** 生成某日逐时温度折线的 SVG path。 */
-export function temperaturePath(hours, width, height, padding = 2) {
-  const points = (Array.isArray(hours) ? hours : [])
-    .map((point, index) => ({ index, value: point && Number.isFinite(point.temp_c) ? point.temp_c : null }))
-    .filter(entry => entry.value !== null)
-  if (points.length === 0) return ''
-  const values = points.map(entry => entry.value)
-  const min = Math.min(...values)
-  const max = Math.max(...values)
-  const span = max - min
-  const usableWidth = Math.max(1, width - padding * 2)
-  const usableHeight = Math.max(1, height - padding * 2)
-  return points
-    .map((entry, order) => {
-      const x = padding + (points.length === 1 ? usableWidth / 2 : (order / (points.length - 1)) * usableWidth)
-      // 单点或等温时集中在垂直居中位置，避免贴着顶/底边显得像极值。
-      const ratio = span === 0 ? 0.5 : (entry.value - min) / span
-      const y = padding + (1 - ratio) * usableHeight
-      return (order === 0 ? 'M' : 'L') + x.toFixed(2) + ' ' + y.toFixed(2)
-    })
-    .join(' ')
+/**
+ * 把多日逐时点合并成一条连续时间轴。
+ * 面板按「3 天 × 24 小时」横向铺开，必须先保证严格升序，
+ * 否则同一天会被拆成多个表头分组。
+ */
+export function matrixHours(hours) {
+  if (!Array.isArray(hours)) return []
+  return hours
+    .filter(point => point && hourlyClock(point.time))
+    .slice()
+    .sort((a, b) => (a.time < b.time ? -1 : a.time > b.time ? 1 : 0))
+}
+
+/** 按本地日期切分时间轴，返回连续分组（表头 colspan 与「跳转到某天」都依赖它）。 */
+export function dayGroups(hours) {
+  const groups = []
+  let index = 0
+  for (const point of matrixHours(hours)) {
+    const date = hourlyDate(point.time)
+    const last = groups[groups.length - 1]
+    if (last && last.date === date) {
+      last.hours.push(point)
+    } else {
+      groups.push({ date: date, hours: [point], startIndex: index })
+    }
+    index += 1
+  }
+  return groups
 }
 
 /** 汇总某日逐时温度区间，用于头部摘要。 */
@@ -88,8 +86,8 @@ export function temperatureRange(hours) {
     .map(point => (point && Number.isFinite(point.temp_c) ? point.temp_c : null))
     .filter(value => value !== null)
   if (values.length === 0) return ''
-  const min = Math.round(Math.min(...values))
-  const max = Math.round(Math.max(...values))
+  const min = Math.round(Math.min.apply(null, values))
+  const max = Math.round(Math.max.apply(null, values))
   return min === max ? min + '°C' : min + '～' + max + '°C'
 }
 
@@ -98,9 +96,10 @@ export function splitWindow(window) {
   if (typeof window !== 'string') return null
   const parts = window.split('-')
   if (parts.length !== 2) return null
-  const [start, end] = parts.map(part => part.trim())
+  const start = parts[0].trim()
+  const end = parts[1].trim()
   if (!/^\d{2}:\d{2}$/.test(start) || !/^\d{2}:\d{2}$/.test(end)) return null
-  return { start, end }
+  return { start: start, end: end }
 }
 
 /** 判断某个时刻的整点是否落在天文暗黑时段内（跨零点安全）。 */
@@ -130,7 +129,7 @@ export function fetchedAtLabel(fetchedAt, timezone) {
   if (!Number.isFinite(date.getTime())) return ''
   try {
     return new Intl.DateTimeFormat('zh-CN', { timeZone: timezone || undefined, hour: '2-digit', minute: '2-digit', hour12: false }).format(date)
-  } catch {
+  } catch (error) {
     return ''
   }
 }
@@ -138,12 +137,14 @@ export function fetchedAtLabel(fetchedAt, timezone) {
 const WEEKDAY_LABELS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六']
 
 /**
- * 生成逐时面板的日期切换标签，如 "12/14 周日"。
+ * 生成逐时面板的日期标签，如 "12/14 周一"。
  * 只解析 YYYY-MM-DD 本身，不牵扯时区：日期已是数据源给出的本地日期。
  */
 export function dayTabLabel(date) {
   if (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return ''
-  const [year, month, day] = date.split('-').map(Number)
+  const year = Number(date.slice(0, 4))
+  const month = Number(date.slice(5, 7))
+  const day = Number(date.slice(8, 10))
   if (month < 1 || month > 12 || day < 1 || day > 31) return ''
   const parsed = new Date(Date.UTC(year, month - 1, day))
   if (!Number.isFinite(parsed.getTime())) return ''
@@ -162,5 +163,189 @@ export function unavailableReason(reason) {
     case 'no_detail_provider_available': return '暂无气象源可用'
     case 'request_failed': return '气象服务请求失败'
     default: return '逐时气象暂不可用'
+  }
+}
+
+/* ---------------- 逐时矩阵：天气图标 ---------------- */
+
+/**
+ * 把 WMO 天气代码映射到图标键。
+ * 昼夜只影响晴与少云两类——夜里画太阳是肉眼可见的错误。
+ */
+export function weatherIcon(code, isDay) {
+  const night = isDay === false
+  if (!Number.isFinite(code)) return night ? 'moon' : 'sun'
+  if (code === 0) return night ? 'moon' : 'sun'
+  if (code <= 2) return night ? 'cloud-moon' : 'cloud-sun'
+  if (code === 3) return 'cloud'
+  if (code === 45 || code === 48) return 'fog'
+  if (code >= 51 && code <= 57) return 'drizzle'
+  if (code >= 61 && code <= 67) return 'rain'
+  if (code >= 71 && code <= 77) return 'snow'
+  if (code >= 80 && code <= 82) return 'rain'
+  if (code >= 85 && code <= 86) return 'snow'
+  if (code >= 95) return 'thunder'
+  return night ? 'moon' : 'sun'
+}
+
+/* ---------------- 逐时矩阵：色阶 ---------------- */
+
+// 分档阈值。thermal 只表示冷暖梯度，density 表示量级，quality 表示大气通透度。
+// 三个 kind 刻意分开：云量高对观星是坏事、对晚霞是好事，
+// 用统一的"红=差"色阶会给出错误的暗示。
+const METRIC_SPECS = {
+  temp_c: { kind: 'thermal', bands: [0, 8, 16, 24] },
+  apparent_temp_c: { kind: 'thermal', bands: [0, 8, 16, 24] },
+  dew_point_c: { kind: 'thermal', bands: [0, 8, 16, 24] },
+  cloud_cover_pct: { kind: 'density', bands: [10, 30, 60, 85] },
+  cloud_cover_mid: { kind: 'density', bands: [10, 30, 60, 85] },
+  cloud_cover_high: { kind: 'density', bands: [10, 30, 60, 85] },
+  humidity_percent: { kind: 'density', bands: [35, 55, 75, 90] },
+  precip_prob_pct: { kind: 'density', bands: [5, 25, 55, 80] },
+  wind_speed_kmh: { kind: 'density', bands: [6, 15, 30, 45] },
+  wind_gust_kmh: { kind: 'density', bands: [15, 30, 50, 70] },
+  uv_index: { kind: 'density', bands: [1, 3, 6, 9] },
+  visibility_km: { kind: 'quality', bands: [2, 5, 10, 20], reversed: true },
+  aod: { kind: 'quality', bands: [0.1, 0.25, 0.45, 0.7] },
+  pm25: { kind: 'quality', bands: [15, 35, 75, 150] },
+}
+
+/**
+ * 把指标值映射到 { kind, level } 色档；缺失值返回 null。
+ * 缺失绝不折算成 0 —— 那会把"没有数据"画成"万里无云"。
+ */
+export function metricTone(key, value) {
+  const spec = METRIC_SPECS[key]
+  if (!spec || !Number.isFinite(value)) return null
+  let level = 0
+  for (const band of spec.bands) {
+    if (value > band) level += 1
+  }
+  if (spec.reversed) level = 4 - Math.min(4, level)
+  return { kind: spec.kind, level: Math.min(4, level) }
+}
+
+/** 云量行在数字下方画一条与覆盖率等宽的基线，便于快速读出量级。 */
+export function cloudBarPct(value) {
+  if (!Number.isFinite(value)) return null
+  return Math.max(0, Math.min(100, Math.round(value)))
+}
+
+/* ---------------- 逐时矩阵：日月轨迹 ---------------- */
+
+/**
+ * 太阳弧线的 SVG path。
+ * 横轴直接用当日分钟数（0..1440），纵轴 0..height，
+ * 因此一天一格时只要把 viewBox 设成 "0 0 1440 height" 就能自动铺满。
+ */
+export function sunArcPath(day, height, padding) {
+  if (!day) return ''
+  const rise = clockMinutes(day.sunrise)
+  const set = clockMinutes(day.sunset)
+  if (rise === null || set === null || set <= rise) return ''
+  const top = Number.isFinite(padding) ? padding : 7
+  const h = Number.isFinite(height) ? height : 44
+  const bottom = h - top
+  const steps = 24
+  const segments = []
+  for (let index = 0; index <= steps; index += 1) {
+    const ratio = index / steps
+    const minutes = rise + (set - rise) * ratio
+    const y = bottom - Math.sin(ratio * Math.PI) * (bottom - top)
+    segments.push((index === 0 ? 'M' : 'L') + minutes.toFixed(1) + ' ' + y.toFixed(2))
+  }
+  return segments.join(' ')
+}
+
+/* ---------------- 逐时矩阵：月亮可见区间 ---------------- */
+
+/**
+ * 月亮在某一天的可见区间（分钟），按 0–1440 切分。
+ * 月出与月落经常不在同一天：rise > set 时月亮在凌晨与深夜各升起一次可见段，
+ * 直接画一条 rise→set 的弧会得到一条倒着走的错误曲线。
+ */
+export function moonUpIntervals(day) {
+  if (!day) return []
+  const rise = clockMinutes(day.moon_rise)
+  const set = clockMinutes(day.moon_set)
+  if (rise === null && set === null) return []
+  if (rise !== null && set === null) return [[rise, 1440]]
+  if (rise === null && set !== null) return [[0, set]]
+  if (rise < set) return [[rise, set]]
+  if (rise === set) return []
+  return [[0, set], [rise, 1440]]
+}
+
+/**
+ * 月亮轨迹的 SVG path：每段可见区间画一条正弦弧，多段时返回多子路径。
+ * 与太阳弧共用同一条基线，因此高度上的差异只表达"月亮升得更低"。
+ *
+ * 被当天 0/24 点裁断的区间不能画整条正弦：那会让人误以为月亮在零点才升起、
+ * 或在零点正好落到地平线。裁断的那一侧改用四分之一弧，表示"月亮本来就在天上"。
+ */
+export function moonArcPath(day, height, padding) {
+  const intervals = moonUpIntervals(day)
+  if (intervals.length === 0) return ''
+  const h = Number.isFinite(height) ? height : 56
+  const top = Number.isFinite(padding) ? padding : 26
+  const bottom = h - 10
+  if (bottom <= top) return ''
+  const steps = 18
+  const parts = []
+  for (const interval of intervals) {
+    const start = interval[0]
+    const end = interval[1]
+    if (end - start < 1) continue
+    const cutStart = start <= 0
+    const cutEnd = end >= 1440
+    const segment = []
+    for (let index = 0; index <= steps; index += 1) {
+      const ratio = index / steps
+      const minutes = start + (end - start) * ratio
+      let lift
+      if (cutStart && !cutEnd) {
+        lift = Math.cos(ratio * Math.PI / 2)
+      } else if (!cutStart && cutEnd) {
+        lift = Math.sin(ratio * Math.PI / 2)
+      } else {
+        lift = Math.sin(ratio * Math.PI)
+      }
+      const y = bottom - lift * (bottom - top)
+      segment.push((index === 0 ? 'M' : 'L') + minutes.toFixed(1) + ' ' + y.toFixed(2))
+    }
+    parts.push(segment.join(' '))
+  }
+  return parts.join(' ')
+}
+
+/* ---------------- 逐时矩阵：当前时刻 ---------------- */
+
+/**
+ * 在预报所属时区里定位"当前整点"，用于在时间轴上高亮。
+ * 必须走 Intl 而不是 Date.getHours()：用户设备时区未必等于行程时区。
+ */
+export function currentHourStamp(timezone, now) {
+  const date = now instanceof Date ? now : new Date()
+  if (!Number.isFinite(date.getTime())) return ''
+  try {
+    const formatter = new Intl.DateTimeFormat('en-CA', {
+      timeZone: timezone || undefined,
+      year: 'numeric', month: '2-digit', day: '2-digit',
+      hour: '2-digit', hourCycle: 'h23',
+    })
+    const parts = formatter.formatToParts(date)
+    const pick = type => {
+      const hit = parts.find(part => part.type === type)
+      return hit ? hit.value : ''
+    }
+    const year = pick('year')
+    const month = pick('month')
+    const day = pick('day')
+    let hour = pick('hour')
+    if (hour === '24') hour = '00'
+    if (!year || !month || !day || !/^\d{2}$/.test(hour)) return ''
+    return year + '-' + month + '-' + day + 'T' + hour + ':00'
+  } catch (error) {
+    return ''
   }
 }

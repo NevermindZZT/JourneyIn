@@ -138,3 +138,47 @@ func TestDetailCacheKeyVariesWithVersion(t *testing.T) {
 		t.Errorf("cache key must vary with local date")
 	}
 }
+func TestServiceDetailAutoModeKeepsCapableProviderReason(t *testing.T) {
+	// 自动模式下和风无逐时能力、Open-Meteo 有但本次失败：
+	// 用户应当看到"请求失败"这类可行动原因，而不是被"不支持逐时预报"顶掉。
+	registry := NewRegistry()
+	registry.Register(&nonDetailProvider{})
+	registry.Register(&reasonlessProvider{reason: "request_failed"})
+	// 只有配置了 Key 的和风才会被自动模式优先尝试，因此这里用一个带 Key 的实例。
+	qweather := NewQWeatherProvider("test-key", "")
+	service := NewService(registry, qweather, nil, nil, nil, ProviderAuto)
+
+	detail, err := service.WeatherDetail(context.Background(), ProviderAuto, DetailRequest{
+		Location:  GeoPoint{Lat: 30.27, Lng: 120.15, CRS: CRSWGS84},
+		LocalDate: "2026-12-13",
+		Timezone:  "Asia/Shanghai",
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if detail.Available {
+		t.Fatalf("expected unavailable detail")
+	}
+	if detail.Reason != "request_failed" {
+		t.Errorf("reason = %q, want request_failed", detail.Reason)
+	}
+}
+
+func TestServiceDetailAutoModeReportsMissingCapabilityWhenNothingSupports(t *testing.T) {
+	// 一个能提供逐时数据的适配器都没有时，如实回报"暂无可用的逐时源"。
+	registry := NewRegistry()
+	registry.Register(&nonDetailProvider{})
+	service := NewService(registry, nil, nil, nil, nil, ProviderAuto)
+
+	detail, _ := service.WeatherDetail(context.Background(), ProviderAuto, DetailRequest{
+		Location:  GeoPoint{Lat: 30.27, Lng: 120.15, CRS: CRSWGS84},
+		LocalDate: "2026-12-13",
+		Timezone:  "Asia/Shanghai",
+	})
+	if detail.Available {
+		t.Fatalf("expected unavailable detail")
+	}
+	if detail.Reason != "no_detail_provider_available" {
+		t.Errorf("reason = %q, want no_detail_provider_available", detail.Reason)
+	}
+}

@@ -235,17 +235,46 @@ type detailAirPoint struct {
 	pm25 *float64
 }
 
+const (
+	// airQualityForecastDays 是空气成分预报的硬上限。
+	// Open-Meteo 只接受 forecast_days 0~7 与 start_date <= 今天+6：
+	// 给 8 或更远会直接 400，把整段 AOD / PM2.5 静默丢掉。
+	airQualityForecastDays = 7
+	// maxAirQualityPastDays 是空气质量接口允许回溯的天数。
+	maxAirQualityPastDays = 92
+)
+
 // fetchDetailAirQuality 拉取逐时大气成分，按时间戳索引。失败返回空 map。
 func (p *OpenMeteoProvider) fetchDetailAirQuality(ctx context.Context, lat, lng float64, tz string, start time.Time, days int) map[string]detailAirPoint {
 	out := make(map[string]detailAirPoint)
+
+	// 先把请求区间裁进气溶胶窗口：越界的 start_date 不会返回空数组，
+	// 而是让整个响应变成 400，连窗口内的那些小时也一起丢掉。
+	loc := ParseTimezone(tz)
+	today := midnightIn(loc, time.Now())
+	earliest := today.AddDate(0, 0, -maxAirQualityPastDays)
+	latest := today.AddDate(0, 0, airQualityForecastDays-1)
+	startDate := start
+	endDate := start.AddDate(0, 0, days-1)
+	if endDate.Before(earliest) || startDate.After(latest) {
+		// 完全落在窗口外：不发请求，让上层如实返回"缺测"。
+		return out
+	}
+	if startDate.Before(earliest) {
+		startDate = earliest
+	}
+	if endDate.After(latest) {
+		endDate = latest
+	}
+
 	baseURL := p.AirQualityBaseURL()
 	params := url.Values{
 		"latitude":   {fmt.Sprintf("%.4f", lat)},
 		"longitude":  {fmt.Sprintf("%.4f", lng)},
 		"hourly":     {"aerosol_optical_depth,pm2_5"},
 		"timezone":   {tz},
-		"start_date": {start.Format("2006-01-02")},
-		"end_date":   {start.AddDate(0, 0, days-1).Format("2006-01-02")},
+		"start_date": {startDate.Format("2006-01-02")},
+		"end_date":   {endDate.Format("2006-01-02")},
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"?"+params.Encode(), nil)
 	if err != nil {
@@ -262,9 +291,11 @@ func (p *OpenMeteoProvider) fetchDetailAirQuality(ctx context.Context, lat, lng 
 	}
 	var payload struct {
 		Hourly *struct {
-			Time []string  `json:"time"`
-			AOD  []float64 `json:"aerosol_optical_depth"`
-			PM25 []float64 `json:"pm2_5"`
+			Time []string `json:"time"`
+			// 用指针接收：CAMS 在窗口末段返回 null，解成 float64 会变成 0，
+			// 界面就会把"没有数据"显示成 0.00 这种"极洁净"的假读数。
+			AOD  []*float64 `json:"aerosol_optical_depth"`
+			PM25 []*float64 `json:"pm2_5"`
 		} `json:"hourly"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil || payload.Hourly == nil {
@@ -273,12 +304,16 @@ func (p *OpenMeteoProvider) fetchDetailAirQuality(ctx context.Context, lat, lng 
 	for i, stamp := range payload.Hourly.Time {
 		entry := detailAirPoint{}
 		if i < len(payload.Hourly.AOD) {
-			v := math.Round(payload.Hourly.AOD[i]*100) / 100
-			entry.aod = &v
+			if raw := payload.Hourly.AOD[i]; raw != nil {
+				v := math.Round(*raw*100) / 100
+				entry.aod = &v
+			}
 		}
 		if i < len(payload.Hourly.PM25) {
-			v := math.Round(payload.Hourly.PM25[i]*10) / 10
-			entry.pm25 = &v
+			if raw := payload.Hourly.PM25[i]; raw != nil {
+				v := math.Round(*raw*10) / 10
+				entry.pm25 = &v
+			}
 		}
 		out[stamp] = entry
 	}
