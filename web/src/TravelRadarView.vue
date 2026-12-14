@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
+import { daySummary, dayTabLabel, relativeDayLabel, unavailableReason } from './weatherDetail.mjs'
 
 export interface EvaluationItem {
   id: string; monitor_id: string; window_start: string; window_end: string; score: number
@@ -67,12 +68,23 @@ const evaluatingID = ref<string | null>(null)
 const deletingID = ref<string | null>(null)
 const toastMsg = ref('')
 
+/**
+ * 最近 3 天天气与"未来出行窗口"是两件事：
+ * 窗口回答"什么时候值得去"，最近 3 天回答"现在去会遇上什么"。
+ * 后者的数据来自逐时详情端点，按监控点缓存，避免来回切换时反复请求。
+ */
+interface NearTermDay { date: string; tempMin: number | null; tempMax: number | null; cloud: number | null; precip: number | null; condition: string; hours: number }
+interface NearTermState { loading: boolean; error: string; reason: string; today: string; days: NearTermDay[] }
+const nearTerm = ref<Record<string, NearTermState>>({})
+
 const selectedMonitor = computed(() => monitors.value.find(item => item.id === selectedMonitorID.value) || null)
 const selectedEvaluations = computed(() => [...(evaluationsByMonitor.value[selectedMonitorID.value || ''] || [])].sort((a, b) => a.window_start.localeCompare(b.window_start)))
 const selectedEvaluation = computed(() => {
   const list = evaluationsByMonitor.value[selectedMonitorID.value || ''] || []
   return list.find(item => item.id === selectedEvaluationID.value) || selectedMonitor.value?.latest_evaluation || list.slice().sort((a, b) => b.score - a.score)[0] || null
 })
+const currentNearTerm = computed<NearTermState | null>(() => nearTerm.value[selectedMonitorID.value || ''] || null)
+const nearTermHint = computed(() => (currentNearTerm.value?.days?.length ? '点击卡片查看逐时' : ''))
 const recommendedCount = computed(() => monitors.value.filter(item => item.latest_evaluation?.level === 'strongly_recommended').length)
 const watchingCount = computed(() => monitors.value.length - recommendedCount.value)
 const filteredMonitors = computed(() => {
@@ -144,6 +156,36 @@ async function loadEvaluations(monitorID: string, force = false) {
     return items
   } catch (err) { loadError.value = err instanceof Error ? err.message : '读取机会窗口失败'; return [] }
 }
+async function loadNearTerm(monitorID: string, force = false) {
+  if (!monitorID) return
+  const existing = nearTerm.value[monitorID]
+  if (!force && existing && (existing.loading || existing.days.length > 0)) return
+  nearTerm.value = { ...nearTerm.value, [monitorID]: { loading: true, error: '', reason: '', today: '', days: [] } }
+  try {
+    const res = await props.apiFetch('/api/v1/monitors/' + encodeURIComponent(monitorID) + '/weather-detail?days=3&timezone=' + encodeURIComponent('Asia/Shanghai'))
+    if (!res.ok) throw new Error('最近三天天气获取失败（' + res.status + '）')
+    const data = await res.json() as {
+      available?: boolean; reason?: string; local_date?: string
+      days?: Array<{ date: string }>; hours?: Array<Record<string, unknown>>
+    }
+    const list = (data.days || [])
+      .map(day => daySummary(data.hours || [], day.date) as NearTermDay | null)
+      .filter((item): item is NearTermDay => Boolean(item))
+    nearTerm.value = {
+      ...nearTerm.value,
+      [monitorID]: {
+        loading: false,
+        error: '',
+        reason: data.reason || '',
+        today: data.local_date || (list[0] ? list[0].date : ''),
+        days: data.available === false ? [] : list,
+      },
+    }
+  } catch (err) {
+    nearTerm.value = { ...nearTerm.value, [monitorID]: { loading: false, error: err instanceof Error ? err.message : '最近三天天气获取失败', reason: '', today: '', days: [] } }
+  }
+}
+
 async function refreshMonitor(targetID?: string) {
   const idToRefresh = targetID || selectedMonitorID.value
   if (idToRefresh) {
@@ -166,6 +208,7 @@ async function openMonitorDetails(monitorID: string) {
   selectedEvaluationID.value = item.latest_evaluation?.id || null
   loadError.value = ''
   emit('monitorSelected', monitorID)
+  void loadNearTerm(monitorID)
   const items = await loadEvaluations(monitorID)
   if (selectedMonitorID.value !== monitorID) return
   if (!selectedEvaluationID.value && items.length) selectedEvaluationID.value = items.slice().sort((a, b) => b.score - a.score)[0]?.id || null
@@ -190,6 +233,13 @@ function levelLabel(level?: EvaluationItem['level']) {
   if (level === 'acceptable') return '备选时机'
   if (level === 'waiting') return '待观察'
   return '等待评估'
+}
+// calendarLabel 说明这个窗口的假期来源。
+// 没有节假日名不等于"周末"：也可能是请了年假的工作日窗口，必须分开说。
+function calendarLabel(item: EvaluationItem | null) {
+  if (!item) return '—'
+  if (item.details.holiday_name) return item.details.holiday_name
+  return (item.details.leave_days_required ?? 0) === 0 ? '周末连休' : '需请假窗口'
 }
 function levelClass(level?: EvaluationItem['level']) { return level === 'strongly_recommended' ? 'strongly_recommended' : level === 'acceptable' ? 'acceptable' : 'waiting' }
 
@@ -340,6 +390,35 @@ defineExpose({ loadMonitors, refreshMonitor, selectMonitorFromMap })
           <div v-if="selectedEvaluation" class="radar-detail-score-value"><strong>{{ Math.round(selectedEvaluation.score) }}</strong><small>分</small></div>
         </div>
         <div class="radar-detail-tags"><span>{{ formatMonths(selectedMonitor.criteria?.months) }}</span><span v-if="selectedMonitor.criteria?.stargazing_mode">星空监控</span><span>{{ formatLeaveDays(selectedMonitor.criteria?.max_leave_days) }}</span><span v-if="selectedMonitor.origin_city">{{ selectedMonitor.origin_city }}出发</span><span v-if="selectedMonitor.max_budget">预算 ≤ {{ selectedMonitor.max_budget }} 元</span></div>
+        <section class="radar-detail-section radar-near" aria-label="最近三天天气">
+          <div class="radar-detail-section-heading">
+            <h3>最近 3 天</h3>
+            <span>{{ nearTermHint }}</span>
+          </div>
+          <div v-if="currentNearTerm?.loading" class="radar-near-state">正在获取最近三天天气…</div>
+          <div v-else-if="currentNearTerm?.error" class="radar-near-state">{{ currentNearTerm?.error }}</div>
+          <div v-else-if="!currentNearTerm?.days?.length" class="radar-near-state">
+            {{ currentNearTerm?.reason ? unavailableReason(currentNearTerm?.reason || '') : '暂无最近三天的逐时气象' }}
+          </div>
+          <div v-else class="radar-near-grid">
+            <button
+              v-for="day in currentNearTerm?.days || []"
+              :key="day.date"
+              type="button"
+              class="radar-near-card"
+              :aria-label="'查看 ' + day.date + ' 的逐时气象'"
+              @click="requestWeatherDetail(selectedMonitor, day.date)"
+            >
+              <span class="radar-near-day">
+                <strong>{{ relativeDayLabel(day.date, currentNearTerm?.today || '') || dayTabLabel(day.date) }}</strong>
+                <small>{{ day.date.slice(5).replace('-', '/') }}</small>
+              </span>
+              <span class="radar-near-cond">{{ day.condition || '—' }}</span>
+              <span class="radar-near-temp">{{ day.tempMax != null ? day.tempMax + '°' : '—' }} <small>/ {{ day.tempMin != null ? day.tempMin + '°' : '—' }}</small></span>
+              <span class="radar-near-meta">云量 {{ day.cloud != null ? day.cloud + '%' : '—' }} · 降水 {{ day.precip != null ? day.precip + '%' : '—' }}</span>
+            </button>
+          </div>
+        </section>
         <section v-if="selectedEvaluation" class="radar-detail-section" aria-label="推荐因素">
           <h3>推荐因素</h3>
           <div class="radar-factor-list">
@@ -366,7 +445,7 @@ defineExpose({ loadMonitors, refreshMonitor, selectMonitorFromMap })
             <div v-if="selectedEvaluation.details.night_cloud_low != null || selectedEvaluation.details.sunrise" class="radar-factor-row"><span>夜间与天文</span><strong>{{ selectedEvaluation.details.night_cloud_low != null ? '夜间低云 ' + Math.round(selectedEvaluation.details.night_cloud_low) + '%' : (selectedEvaluation.details.sunrise ? '日出 ' + selectedEvaluation.details.sunrise : '暂无夜间数据') }}</strong><small>{{ selectedEvaluation.details.night_cloud_mid != null ? '中云 ' + Math.round(selectedEvaluation.details.night_cloud_mid) + '%' : '' }}{{ selectedEvaluation.details.night_cloud_high != null ? ' · 高云 ' + Math.round(selectedEvaluation.details.night_cloud_high) + '%' : '' }}{{ selectedEvaluation.details.night_hours ? ' · 统计 ' + selectedEvaluation.details.night_hours + ' 个夜间整点' : '' }}{{ selectedEvaluation.details.sunset ? ' · 日落 ' + selectedEvaluation.details.sunset : '' }}{{ selectedEvaluation.details.golden_evening ? ' · 黄金 ' + selectedEvaluation.details.golden_evening : '' }}</small></div>
             <div v-if="selectedEvaluation.details.glow_evening_score != null" class="radar-factor-row"><span>霞光（实验性）</span><strong>晚霞 {{ selectedEvaluation.details.glow_evening_score }}分{{ selectedEvaluation.details.glow_evening_probability != null ? ' · 概率 ' + selectedEvaluation.details.glow_evening_probability + '%' : '' }}</strong><small>朝霞 {{ selectedEvaluation.details.glow_morning_score ?? '—' }}分{{ selectedEvaluation.details.glow_morning_probability != null ? ' · 概率 ' + selectedEvaluation.details.glow_morning_probability + '%' : '' }} · 基于分层云量估算，非官方霞光预报</small></div>
             <div v-if="selectedEvaluation.details.visibility_km != null || selectedEvaluation.details.aod != null || selectedEvaluation.details.transparency != null || selectedEvaluation.details.seeing != null" class="radar-factor-row"><span>大气通透 · 天文气象</span><strong>{{ selectedEvaluation.details.visibility_km != null ? '能见度 ' + selectedEvaluation.details.visibility_km + 'km' : (selectedEvaluation.details.transparency != null ? '7Timer 透明度 ' + selectedEvaluation.details.transparency + '级' : '通透良好') }}</strong><small>{{ selectedEvaluation.details.transparency != null ? '7Timer 透明度 ' + selectedEvaluation.details.transparency + '级 · ' : '' }}{{ selectedEvaluation.details.seeing != null ? '视宁度 ' + selectedEvaluation.details.seeing + '级 · ' : '' }}{{ selectedEvaluation.details.aod != null ? '气溶胶 AOD ' + selectedEvaluation.details.aod : (selectedEvaluation.details.visibility_km ? '地表视线极佳' : '') }}</small></div>
-            <div class="radar-factor-row"><span>假期</span><strong>{{ selectedEvaluation.details.holiday_name || '周末/工作日窗口' }}</strong><small>{{ selectedEvaluation.details.leave_days_required === 0 ? '无需请假' : '需请假 ' + (selectedEvaluation.details.leave_days_required ?? 0) + ' 天' }} · 日历 {{ selectedEvaluation.details.scores?.calendar_score ?? '—' }}分</small></div>
+            <div class="radar-factor-row"><span>假期</span><strong>{{ calendarLabel(selectedEvaluation) }}</strong><small>{{ selectedEvaluation.details.leave_days_required === 0 ? '无需请假' : '需请假 ' + (selectedEvaluation.details.leave_days_required ?? 0) + ' 天' }} · 日历 {{ selectedEvaluation.details.scores?.calendar_score ?? '—' }}分</small></div>
           </div>
         </section>
         <section class="radar-detail-section" aria-label="未来出行窗口">
@@ -383,6 +462,7 @@ defineExpose({ loadMonitors, refreshMonitor, selectMonitorFromMap })
               <div class="radar-window-main">
                 <div class="radar-window-date-row">
                   <strong class="radar-window-date">{{ evaluation.window_start }} ~ {{ evaluation.window_end }}</strong>
+                  <span v-if="evaluation.details.holiday_name" class="radar-window-holiday">{{ evaluation.details.holiday_name }}</span>
                   <span class="radar-window-level-tag">{{ levelLabel(evaluation.level) }}</span>
                 </div>
                 <div class="radar-window-summary" :title="evaluation.details.summary">
@@ -528,6 +608,18 @@ defineExpose({ loadMonitors, refreshMonitor, selectMonitorFromMap })
 .radar-icon-action.danger { color:#e5484d; }
 .radar-icon-action:disabled { cursor:not-allowed; opacity:.5; }
 .radar-toast { position:fixed; z-index:9999; right:20px; bottom:20px; padding:9px 14px; border-radius:999px; color:var(--surface); background:var(--ink); font-size:11px; font-weight:750; box-shadow:0 8px 24px rgba(0,0,0,.25); }
+/* 最近 3 天：进雷达后第一眼要知道"现在去会遇上什么"，而不是 45 天后的窗口。 */
+.radar-near-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:6px; margin-top:8px; }
+.radar-near-card { display:grid; min-width:0; gap:2px; padding:8px 7px; border:1px solid var(--line); border-radius:10px; color:var(--ink); background:color-mix(in srgb,var(--surface) 78%,transparent); text-align:left; cursor:pointer; transition:border-color .15s ease; }
+.radar-near-card:hover,.radar-near-card:focus-visible { border-color:color-mix(in srgb,var(--p) 55%,var(--line)); }
+.radar-near-day { display:flex; align-items:baseline; justify-content:space-between; gap:4px; color:var(--muted); font-size:9px; font-weight:800; }
+.radar-near-day strong { color:var(--ink); font-size:10px; }
+.radar-near-cond { overflow:hidden; color:var(--ink); font-size:11px; font-weight:800; text-overflow:ellipsis; white-space:nowrap; }
+.radar-near-temp { color:var(--accent); font-size:12px; font-weight:850; font-variant-numeric:tabular-nums; }
+.radar-near-temp small { color:var(--muted); font-size:10px; font-weight:750; }
+.radar-near-meta { color:var(--muted); font-size:8.5px; font-variant-numeric:tabular-nums; }
+.radar-near-state { margin-top:8px; padding:10px; border:1px dashed var(--line); border-radius:10px; color:var(--muted); font-size:10px; }
+.radar-window-holiday { flex:0 0 auto; padding:1px 6px; border-radius:5px; color:var(--md-warning); background:color-mix(in srgb,var(--md-warning) 16%,transparent); font-size:9px; font-weight:800; }
 @media (max-width:560px) {
   .radar-panel-header { padding:12px 13px 10px; gap:6px; }
   .radar-panel-heading { gap:7px; }
@@ -548,5 +640,9 @@ defineExpose({ loadMonitors, refreshMonitor, selectMonitorFromMap })
   .radar-window-summary { font-size:10.5px; }
   .radar-window-score { font-size:15px; }
   .radar-window-convert-btn { min-height:22px; padding:0 8px; font-size:10px; }
+  /* 三列在手机上依然够读：并排才能一眼对比"今天/明天/后天"。 */
+  .radar-near-grid { gap:5px; }
+  .radar-near-card { padding:7px 6px; }
+  .radar-near-meta { font-size:8px; }
 }
 </style>

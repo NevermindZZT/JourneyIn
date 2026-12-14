@@ -15,7 +15,12 @@ type CandidateWindow struct {
 	Summary      string    `json:"summary"`
 }
 
-// Built-in China statutory holidays and compensation workdays (2025-2027)
+// defaultHolidays 是内置的中国法定节假日与调休补班日历。
+//
+// 数据来源：国务院办公厅《关于 2026 年部分节假日安排的通知》《关于 2027 年
+// 部分节假日安排的通知》（后者经新华社 2026-11-05 受权发布）。调休日期每年
+// 由国务院单独发文，无法用规则推导，因此只能按年维护；表里没有的年份会退化为
+// "周末即休息"，界面上不能声称已覆盖该年份。
 var defaultHolidays = map[string]HolidayRecord{
 	// 2026 元旦
 	"2026-01-01": {CalendarDate: "2026-01-01", HolidayName: "元旦", IsHoliday: true, Year: 2026},
@@ -62,6 +67,74 @@ var defaultHolidays = map[string]HolidayRecord{
 	"2026-10-06": {CalendarDate: "2026-10-06", HolidayName: "国庆节", IsHoliday: true, Year: 2026},
 	"2026-10-07": {CalendarDate: "2026-10-07", HolidayName: "国庆节", IsHoliday: true, Year: 2026},
 	"2026-10-10": {CalendarDate: "2026-10-10", HolidayName: "国庆节调休", IsWorkday: true, Year: 2026},
+	// 2027 元旦：1月1日（周五）至3日（周日）放假，共3天，无调休
+	"2027-01-01": {CalendarDate: "2027-01-01", HolidayName: "元旦", IsHoliday: true, Year: 2027},
+	"2027-01-02": {CalendarDate: "2027-01-02", HolidayName: "元旦", IsHoliday: true, Year: 2027},
+	"2027-01-03": {CalendarDate: "2027-01-03", HolidayName: "元旦", IsHoliday: true, Year: 2027},
+	// 2027 春节：2月5日（除夕）至13日（正月初八）放假调休，共9天
+	"2027-01-31": {CalendarDate: "2027-01-31", HolidayName: "春节调休", IsWorkday: true, Year: 2027},
+	"2027-02-05": {CalendarDate: "2027-02-05", HolidayName: "春节", IsHoliday: true, Year: 2027},
+	"2027-02-06": {CalendarDate: "2027-02-06", HolidayName: "春节", IsHoliday: true, Year: 2027},
+	"2027-02-07": {CalendarDate: "2027-02-07", HolidayName: "春节", IsHoliday: true, Year: 2027},
+	"2027-02-08": {CalendarDate: "2027-02-08", HolidayName: "春节", IsHoliday: true, Year: 2027},
+	"2027-02-09": {CalendarDate: "2027-02-09", HolidayName: "春节", IsHoliday: true, Year: 2027},
+	"2027-02-10": {CalendarDate: "2027-02-10", HolidayName: "春节", IsHoliday: true, Year: 2027},
+	"2027-02-11": {CalendarDate: "2027-02-11", HolidayName: "春节", IsHoliday: true, Year: 2027},
+	"2027-02-12": {CalendarDate: "2027-02-12", HolidayName: "春节", IsHoliday: true, Year: 2027},
+	"2027-02-13": {CalendarDate: "2027-02-13", HolidayName: "春节", IsHoliday: true, Year: 2027},
+	"2027-02-14": {CalendarDate: "2027-02-14", HolidayName: "春节调休", IsWorkday: true, Year: 2027},
+	// 2027 清明节：4月3日（周六）至5日（周一），共3天
+	"2027-04-03": {CalendarDate: "2027-04-03", HolidayName: "清明节", IsHoliday: true, Year: 2027},
+	"2027-04-04": {CalendarDate: "2027-04-04", HolidayName: "清明节", IsHoliday: true, Year: 2027},
+	"2027-04-05": {CalendarDate: "2027-04-05", HolidayName: "清明节", IsHoliday: true, Year: 2027},
+	// 2027 劳动节：5月1日（周六）至5日（周三）放假调休，共5天
+	"2027-05-01": {CalendarDate: "2027-05-01", HolidayName: "劳动节", IsHoliday: true, Year: 2027},
+	"2027-05-02": {CalendarDate: "2027-05-02", HolidayName: "劳动节", IsHoliday: true, Year: 2027},
+	"2027-05-03": {CalendarDate: "2027-05-03", HolidayName: "劳动节", IsHoliday: true, Year: 2027},
+	"2027-05-04": {CalendarDate: "2027-05-04", HolidayName: "劳动节", IsHoliday: true, Year: 2027},
+	"2027-05-05": {CalendarDate: "2027-05-05", HolidayName: "劳动节", IsHoliday: true, Year: 2027},
+	"2027-05-08": {CalendarDate: "2027-05-08", HolidayName: "劳动节调休", IsWorkday: true, Year: 2027},
+	// 2027 端午节：6月9日（周三），共1天
+	"2027-06-09": {CalendarDate: "2027-06-09", HolidayName: "端午节", IsHoliday: true, Year: 2027},
+	// 2027 中秋节：9月15日（周三），共1天
+	"2027-09-15": {CalendarDate: "2027-09-15", HolidayName: "中秋节", IsHoliday: true, Year: 2027},
+	// 2027 国庆节：10月1日（周五）至7日（周四）放假调休，共7天
+	"2027-09-26": {CalendarDate: "2027-09-26", HolidayName: "国庆节调休", IsWorkday: true, Year: 2027},
+	"2027-10-01": {CalendarDate: "2027-10-01", HolidayName: "国庆节", IsHoliday: true, Year: 2027},
+	"2027-10-02": {CalendarDate: "2027-10-02", HolidayName: "国庆节", IsHoliday: true, Year: 2027},
+	"2027-10-03": {CalendarDate: "2027-10-03", HolidayName: "国庆节", IsHoliday: true, Year: 2027},
+	"2027-10-04": {CalendarDate: "2027-10-04", HolidayName: "国庆节", IsHoliday: true, Year: 2027},
+	"2027-10-05": {CalendarDate: "2027-10-05", HolidayName: "国庆节", IsHoliday: true, Year: 2027},
+	"2027-10-06": {CalendarDate: "2027-10-06", HolidayName: "国庆节", IsHoliday: true, Year: 2027},
+	"2027-10-07": {CalendarDate: "2027-10-07", HolidayName: "国庆节", IsHoliday: true, Year: 2027},
+	"2027-10-09": {CalendarDate: "2027-10-09", HolidayName: "国庆节调休", IsWorkday: true, Year: 2027},
+}
+
+// holidayYearsFor 列出评估视野覆盖的年份。
+// 45 天视野从 12 月中旬起算必然跨年，只取当年会让元旦、春节整段失效，
+// 雷达就退化成"只认周末"。
+func holidayYearsFor(now time.Time, horizonDays int) []int {
+	if horizonDays < 0 {
+		horizonDays = 0
+	}
+	start := now.Year()
+	end := now.AddDate(0, 0, horizonDays).Year()
+	years := make([]int, 0, end-start+1)
+	for year := start; year <= end; year++ {
+		years = append(years, year)
+	}
+	return years
+}
+
+// HasBuiltinHolidays 报告内置日历是否覆盖某一年。
+// UI 用它决定能不能声称"已考虑法定节假日"，避免对未覆盖年份给出误导。
+func HasBuiltinHolidays(year int) bool {
+	for _, rec := range defaultHolidays {
+		if rec.Year == year {
+			return true
+		}
+	}
+	return false
 }
 
 // IsDayOff checks whether a given date is a non-working day (weekend or public holiday,

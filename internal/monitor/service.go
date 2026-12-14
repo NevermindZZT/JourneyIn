@@ -249,13 +249,38 @@ func (s *Service) EvaluateOne(ctx context.Context, monitorID string) error {
 		return err
 	}
 
-	holidays, _ := s.store.GetHolidayCalendar(ctx, time.Now().Year())
-	evals, err := s.evaluator.EvaluateMonitor(ctx, m, holidays, time.Now(), 45)
+	now := time.Now()
+	holidays := s.holidayCalendarFor(ctx, now, radarHorizonDays)
+	evals, err := s.evaluator.EvaluateMonitor(ctx, m, holidays, now, radarHorizonDays)
 	if err != nil {
 		return err
 	}
 
 	return s.store.SaveMonitorEvaluations(ctx, monitorID, evals)
+}
+
+// radarHorizonDays 是雷达向前评估的天数。
+const radarHorizonDays = 45
+
+// holidayCalendarFor 汇总评估视野覆盖的所有年份的节假日。
+// 视野从 12 月中旬起算必然跨年，只读当年会让元旦、春节整段失效，
+// 雷达就退化成"只认周末"——这正是候选窗口只剩周六日的原因。
+func (s *Service) holidayCalendarFor(ctx context.Context, now time.Time, horizonDays int) map[string]HolidayRecord {
+	merged := make(map[string]HolidayRecord)
+	for _, year := range holidayYearsFor(now, horizonDays) {
+		// 未覆盖的年份只能按周末计算，这会直接改变候选窗口，必须留下可诊断的痕迹。
+		if !HasBuiltinHolidays(year) {
+			s.logger.Warn("holiday calendar not covered, falling back to weekends only", "year", year)
+		}
+		records, err := s.store.GetHolidayCalendar(ctx, year)
+		if err != nil || len(records) == 0 {
+			continue
+		}
+		for date, record := range records {
+			merged[date] = record
+		}
+	}
+	return merged
 }
 
 func (s *Service) EvaluateAll(ctx context.Context) error {
@@ -284,14 +309,14 @@ func (s *Service) EvaluateAll(ctx context.Context) error {
 		return nil
 	}
 
-	holidays, _ := s.store.GetHolidayCalendar(ctx, time.Now().Year())
 	now := time.Now()
+	holidays := s.holidayCalendarFor(ctx, now, radarHorizonDays)
 
 	for _, m := range monitors {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		evals, err := s.evaluator.EvaluateMonitor(ctx, m, holidays, now, 45)
+		evals, err := s.evaluator.EvaluateMonitor(ctx, m, holidays, now, radarHorizonDays)
 		if err != nil {
 			s.logger.Error("evaluate monitor failed", "id", m.ID, "error", err)
 			continue

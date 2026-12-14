@@ -3,7 +3,8 @@ import assert from 'node:assert/strict'
 import {
   clockMinutes, cloudBarPct, currentHourStamp, dayGroups, dayTabLabel, fetchedAtLabel,
   hourlyClock, hourlyDate, hoursForDate, isNightHour, matrixHours, metricTone,
-  moonArcPath, moonUpIntervals, providerLabel, splitWindow, sunArcPath, temperatureRange, unavailableReason,
+  daySummary, moonArcPath, moonUpIntervals, providerLabel, relativeDayLabel, splitWindow, sunArcPath,
+  temperatureRange, unavailableReason,
   weatherIcon, weatherIndexLevel, windDirectionLabel,
 } from './src/weatherDetail.mjs'
 
@@ -241,4 +242,35 @@ test('moonArcPath emits one subpath per visibility interval', () => {
   assert.match(single, /^M360\.0 46\.00/)
   assert.equal(moonArcPath({ moon_rise: '', moon_set: '' }, 56, 26), '')
   assert.equal(moonArcPath(null, 56, 26), '')
+})
+test('daySummary collapses hourly data into one line per day', () => {
+  const hours = [
+    { time: '2026-12-14T12:00', temp_c: 18.4, cloud_cover_pct: 30, precip_prob_pct: 10, condition: '晴' },
+    { time: '2026-12-14T23:00', temp_c: 6.2, cloud_cover_pct: 60, precip_prob_pct: 45, condition: '多云' },
+  ]
+  const summary = daySummary(hours, '2026-12-14')
+  assert.equal(summary.tempMin, 6)
+  assert.equal(summary.tempMax, 18)
+  assert.equal(summary.cloud, 45)
+  // 降水取最大值：只要有一天可能下雨，就该按最坏情况提示。
+  assert.equal(summary.precip, 45)
+  // 代表天气取正午那一点，而不是凌晨的"晴"。
+  assert.equal(summary.condition, '晴')
+  assert.equal(summary.hours, 2)
+  // 缺测必须返回 null，界面才能显示"—"而不是 0%。
+  assert.equal(daySummary(hours, '2026-12-15'), null)
+  assert.equal(daySummary(null, '2026-12-14'), null)
+  const bare = daySummary([{ time: '2026-12-14T03:00', condition: '阴' }], '2026-12-14')
+  assert.equal(bare.tempMin, null)
+  assert.equal(bare.cloud, null)
+  assert.equal(bare.condition, '阴')
+})
+
+test('relativeDayLabel only names the first three days', () => {
+  assert.equal(relativeDayLabel('2026-12-14', '2026-12-14'), '今天')
+  assert.equal(relativeDayLabel('2026-12-15', '2026-12-14'), '明天')
+  assert.equal(relativeDayLabel('2026-12-16', '2026-12-14'), '后天')
+  assert.equal(relativeDayLabel('2026-12-17', '2026-12-14'), '')
+  assert.equal(relativeDayLabel('bad', '2026-12-14'), '')
+  assert.equal(relativeDayLabel('2026-12-14', undefined), '')
 })

@@ -166,6 +166,45 @@ export function unavailableReason(reason) {
   }
 }
 
+/* ---------------- 雷达：最近 3 天摘要 ---------------- */
+
+/**
+ * 把某日逐时数据压成一行摘要：温度区间、平均云量、最高降水概率与代表天气。
+ * 没有任何逐时点时返回 null——界面必须显示缺测，而不是画一排 0。
+ */
+export function daySummary(hours, date) {
+  const list = hoursForDate(hours, date)
+  if (list.length === 0) return null
+  const pick = key => list
+    .map(point => (point && Number.isFinite(point[key]) ? point[key] : null))
+    .filter(value => value !== null)
+  const temps = pick('temp_c')
+  const clouds = pick('cloud_cover_pct')
+  const precips = pick('precip_prob_pct')
+  // 取正午那一点作为代表天气：凌晨的"晴"不能代表全天。
+  const noon = list.find(point => (point && point.time || '').slice(11, 13) === '12') || list[Math.floor(list.length / 2)]
+  return {
+    date: date,
+    tempMin: temps.length ? Math.round(Math.min.apply(null, temps)) : null,
+    tempMax: temps.length ? Math.round(Math.max.apply(null, temps)) : null,
+    cloud: clouds.length ? Math.round(clouds.reduce((sum, value) => sum + value, 0) / clouds.length) : null,
+    precip: precips.length ? Math.round(Math.max.apply(null, precips)) : null,
+    condition: (noon && noon.condition) || '',
+    hours: list.length,
+  }
+}
+
+/** 把日期换算成"今天/明天/后天"；超出范围返回空串，交给调用方回退到 M/D。 */
+export function relativeDayLabel(date, today) {
+  if (typeof date !== 'string' || typeof today !== 'string') return ''
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !/^\d{4}-\d{2}-\d{2}$/.test(today)) return ''
+  const diff = Math.round((Date.parse(date + 'T00:00:00Z') - Date.parse(today + 'T00:00:00Z')) / 86400000)
+  if (diff === 0) return '今天'
+  if (diff === 1) return '明天'
+  if (diff === 2) return '后天'
+  return ''
+}
+
 /* ---------------- 逐时矩阵：天气图标 ---------------- */
 
 /**

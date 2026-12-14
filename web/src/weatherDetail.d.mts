@@ -32,4 +32,15 @@ export function cloudBarPct(value: number): number | null
 export function sunArcPath(day: Record<string, unknown> | null, height?: number, padding?: number): string
 export function moonUpIntervals(day: Record<string, unknown> | null): number[][]
 export function moonArcPath(day: Record<string, unknown> | null, height?: number, padding?: number): string
+export interface DaySummary {
+  date: string
+  tempMin: number | null
+  tempMax: number | null
+  cloud: number | null
+  precip: number | null
+  condition: string
+  hours: number
+}
+export function daySummary(hours: Array<Record<string, unknown>>, date: string): DaySummary | null
+export function relativeDayLabel(date: string, today: string): string
 export function currentHourStamp(timezone?: string, now?: Date): string
