@@ -513,7 +513,9 @@ defineExpose({ loadMonitors, refreshMonitor, selectMonitorFromMap })
 .radar-weather-detail-btn { grid-area:action; display:inline-flex; min-height:40px; flex:0 0 auto; align-items:center; justify-content:center; gap:5px; padding:0 12px; border:1px solid var(--p); border-radius:11px; color:var(--p); background:color-mix(in srgb,var(--p) 8%,transparent); font-size:11px; font-weight:850; white-space:nowrap; cursor:pointer; transition:background .15s ease; }
 .radar-weather-detail-btn:hover,.radar-weather-detail-btn:focus-visible { color:var(--md-on-primary); background:var(--p); }
 .radar-weather-detail-btn svg { flex:0 0 auto; }
-.radar-weather-detail-hint { grid-area:action; display:inline-flex; align-items:center; justify-content:center; min-height:36px; padding:0 10px; border:1px dashed color-mix(in srgb,var(--line) 90%,transparent); border-radius:10px; color:var(--muted); font-size:9.5px; font-weight:800; line-height:1.35; text-align:center; }
+/* 必须带父选择器：.radar-factor-weather > span 的特异性 (0,1,1) 高于单独的类选择器
+   (0,1,0)，否则提示会被强制塞进 label 区域，压在"天气"那一行文字上。 */
+.radar-factor-weather > .radar-weather-detail-hint { grid-area:action; display:inline-flex; align-items:center; justify-content:center; min-height:36px; padding:0 10px; border:1px dashed color-mix(in srgb,var(--line) 90%,transparent); border-radius:10px; color:var(--muted); font-size:9.5px; font-weight:800; line-height:1.35; text-align:center; }
 .radar-detail-back,.radar-add-button { display:inline-flex; flex:0 0 auto; align-items:center; justify-content:center; gap:6px; min-height:38px; padding:0 11px; border:1px solid var(--line); border-radius:11px; color:var(--ink); background:var(--surface); font-size:11px; font-weight:800; cursor:pointer; }
 .radar-detail-back { width:38px; padding:0; }
 .radar-add-button { color:var(--md-on-primary); border-color:var(--p); background:var(--p); }
