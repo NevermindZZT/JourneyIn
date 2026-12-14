@@ -25,9 +25,6 @@ type HourPoint struct {
 	CloudCoverLow    *int     `json:"cloud_cover_low,omitempty"`
 	CloudCoverMid    *int     `json:"cloud_cover_mid,omitempty"`
 	CloudCoverHigh   *int     `json:"cloud_cover_high,omitempty"`
-	Cloud500hPa      *int     `json:"cloud_cover_500hpa,omitempty"`
-	Cloud700hPa      *int     `json:"cloud_cover_700hpa,omitempty"`
-	Cloud850hPa      *int     `json:"cloud_cover_850hpa,omitempty"`
 	VisibilityKm     *float64 `json:"visibility_km,omitempty"`
 	WindSpeedKmh     *float64 `json:"wind_speed_kmh,omitempty"`
 	WindGustKmh      *float64 `json:"wind_gust_kmh,omitempty"`
@@ -80,6 +77,15 @@ type ForecastDetail struct {
 	Days        []DayAstro    `json:"days"`
 	Indices     []IndexResult `json:"indices"`
 	Attribution string        `json:"attribution,omitempty"`
+
+	// ElevationM 是观测点所在地形高程（米），由数据源或地形采样给出。
+	// 云海判定必须知道"你站在多高"，否则无法比较云顶与观测点的相对位置。
+	ElevationM *float64 `json:"elevation_m,omitempty"`
+	// CloudProfile 是逐小时的分层云量剖面，驱动"高度 × 时间"云图。
+	// 它比逐时点里的低/中/高云更细，但属于只读派生数据，绝不写入 Trip 文档。
+	CloudProfile *CloudProfile `json:"cloud_profile,omitempty"`
+	// Terrain 是观测点周边地形落差，用于判断能否俯瞰云海。
+	Terrain *TerrainProfile `json:"terrain,omitempty"`
 }
 
 // DetailRequest 是逐时详情的查询参数。

@@ -23,6 +23,7 @@ const (
 	IndexStargazing  IndexKind = "stargazing"
 	IndexGlowEvening IndexKind = "glow_evening"
 	IndexGlowMorning IndexKind = "glow_morning"
+	IndexCloudSea    IndexKind = "cloud_sea"
 )
 
 // IndexResult 是一个派生指数结果。

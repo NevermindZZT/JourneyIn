@@ -3,6 +3,7 @@ package weather
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,21 +14,23 @@ import (
 
 // detailFixture 构造一个 Open-Meteo 逐时详情的固定响应。
 func detailFixture() map[string]any {
+	return detailFixtureOn("2026-12-13")
+}
+
+// detailFixtureOn 生成指定本地日期的 24 小时固定响应。
+// 服务层测试必须把样本日期对齐请求日期，否则云海窗口永远匹配不到逐时点。
+func detailFixtureOn(date string) map[string]any {
+	stamps := make([]string, 24)
+	for hour := 0; hour < 24; hour++ {
+		stamps[hour] = fmt.Sprintf("%sT%02d:00", date, hour)
+	}
 	return map[string]any{
 		"latitude":  30.25,
 		"longitude": 120.25,
 		"timezone":  "Asia/Shanghai",
+		"elevation": 120.0,
 		"hourly": map[string]any{
-			"time": []string{
-				"2026-12-13T00:00", "2026-12-13T01:00", "2026-12-13T02:00",
-				"2026-12-13T03:00", "2026-12-13T04:00", "2026-12-13T05:00",
-				"2026-12-13T06:00", "2026-12-13T07:00", "2026-12-13T08:00",
-				"2026-12-13T09:00", "2026-12-13T10:00", "2026-12-13T11:00",
-				"2026-12-13T12:00", "2026-12-13T13:00", "2026-12-13T14:00",
-				"2026-12-13T15:00", "2026-12-13T16:00", "2026-12-13T17:00",
-				"2026-12-13T18:00", "2026-12-13T19:00", "2026-12-13T20:00",
-				"2026-12-13T21:00", "2026-12-13T22:00", "2026-12-13T23:00",
-			},
+			"time":                      stamps,
 			"temperature_2m":            repeatF(24, 8.5),
 			"apparent_temperature":      repeatF(24, 6.2),
 			"dew_point_2m":              repeatF(24, 2.1),
@@ -39,16 +42,46 @@ func detailFixture() map[string]any {
 			"cloud_cover_low":           repeatF(24, 12),
 			"cloud_cover_mid":           repeatF(24, 45),
 			"cloud_cover_high":          repeatF(24, 68),
-			"cloud_cover_500hPa":        repeatF(24, 70),
-			"cloud_cover_700hPa":        repeatF(24, 50),
-			"cloud_cover_850hPa":        repeatF(24, 18),
+			"boundary_layer_height":     repeatF(24, 480),
 			"visibility":                repeatF(24, 18000),
-			"wind_speed_10m":            repeatF(24, 12),
-			"wind_gusts_10m":            repeatF(24, 22),
-			"wind_direction_10m":        repeatF(24, 190),
-			"pressure_msl":              repeatF(24, 1016),
-			"uv_index":                  repeatF(24, 2.5),
-			"is_day":                    repeatI(24, 0),
+			// 分层场：云只出现在 850–800 hPa（约 1.2–2.5 km），其余层晴空，
+			// 用于验证云底/云顶估计与"缺测不填 0"两条行为。
+			"cloud_cover_1000hPa":         repeatF(24, 0),
+			"cloud_cover_975hPa":          repeatF(24, 0),
+			"cloud_cover_950hPa":          repeatF(24, 0),
+			"cloud_cover_925hPa":          repeatF(24, 0),
+			"cloud_cover_900hPa":          repeatF(24, 0),
+			"cloud_cover_850hPa":          repeatF(24, 70),
+			"cloud_cover_800hPa":          repeatF(24, 55),
+			"cloud_cover_700hPa":          repeatF(24, 0),
+			"cloud_cover_600hPa":          repeatF(24, 0),
+			"cloud_cover_500hPa":          repeatF(24, 0),
+			"geopotential_height_1000hPa": repeatF(24, 100),
+			"geopotential_height_975hPa":  repeatF(24, 320),
+			"geopotential_height_950hPa":  repeatF(24, 540),
+			"geopotential_height_925hPa":  repeatF(24, 760),
+			"geopotential_height_900hPa":  repeatF(24, 990),
+			"geopotential_height_850hPa":  repeatF(24, 1450),
+			"geopotential_height_800hPa":  repeatF(24, 1950),
+			"geopotential_height_700hPa":  repeatF(24, 3000),
+			"geopotential_height_600hPa":  repeatF(24, 4300),
+			"geopotential_height_500hPa":  repeatF(24, 5700),
+			"temperature_1000hPa":         repeatF(24, 8.5),
+			"temperature_975hPa":          repeatF(24, 7),
+			"temperature_950hPa":          repeatF(24, 5.5),
+			"temperature_925hPa":          repeatF(24, 4),
+			"temperature_900hPa":          repeatF(24, 2.5),
+			"temperature_850hPa":          repeatF(24, 0),
+			"temperature_800hPa":          repeatF(24, -1.5),
+			"temperature_700hPa":          repeatF(24, -5),
+			"temperature_600hPa":          repeatF(24, -12),
+			"temperature_500hPa":          repeatF(24, -22),
+			"wind_speed_10m":              repeatF(24, 12),
+			"wind_gusts_10m":              repeatF(24, 22),
+			"wind_direction_10m":          repeatF(24, 190),
+			"pressure_msl":                repeatF(24, 1016),
+			"uv_index":                    repeatF(24, 2.5),
+			"is_day":                      repeatI(24, 0),
 		},
 	}
 }
@@ -124,8 +157,40 @@ func TestOpenMeteoWeatherDetailParsesHourlyAndAstro(t *testing.T) {
 	if first.CloudCoverLow == nil || *first.CloudCoverLow != 12 {
 		t.Errorf("low cloud = %v, want 12", first.CloudCoverLow)
 	}
-	if first.Cloud500hPa == nil || *first.Cloud500hPa != 70 {
-		t.Errorf("500hPa cloud = %v, want 70", first.Cloud500hPa)
+	if detail.ElevationM == nil || *detail.ElevationM != 120 {
+		t.Errorf("elevation = %v, want 120", detail.ElevationM)
+	}
+	if detail.CloudProfile == nil {
+		t.Fatal("expected cloud profile")
+	}
+	if len(detail.CloudProfile.LevelsHPa) != len(cloudProfileLevels) {
+		t.Errorf("levels = %d, want %d", len(detail.CloudProfile.LevelsHPa), len(cloudProfileLevels))
+	}
+	if len(detail.CloudProfile.Hours) != 24 {
+		t.Fatalf("cloud columns = %d, want 24", len(detail.CloudProfile.Hours))
+	}
+	column := detail.CloudProfile.Hours[0]
+	if len(column.CoverPct) != len(cloudProfileLevels) || len(column.AltitudeM) != len(cloudProfileLevels) {
+		t.Fatalf("column length mismatch: cover=%d alt=%d", len(column.CoverPct), len(column.AltitudeM))
+	}
+	if column.CoverPct[5] == nil || *column.CoverPct[5] != 70 {
+		t.Errorf("850hPa cover = %v, want 70", column.CoverPct[5])
+	}
+	if column.AltitudeM[5] == nil || *column.AltitudeM[5] != 1450 {
+		t.Errorf("850hPa altitude = %v, want 1450", column.AltitudeM[5])
+	}
+	// 云底向下一层外扩半层间距（1450 - 460/2），云顶向上外扩（1950 + 1050/2）。
+	if column.CloudBaseM == nil || *column.CloudBaseM != 1220 {
+		t.Errorf("cloud base = %v, want 1220", column.CloudBaseM)
+	}
+	if column.CloudTopM == nil || *column.CloudTopM != 2475 {
+		t.Errorf("cloud top = %v, want 2475", column.CloudTopM)
+	}
+	if column.BLHM == nil || *column.BLHM != 480 {
+		t.Errorf("boundary layer = %v, want 480", column.BLHM)
+	}
+	if column.InversionM != nil {
+		t.Errorf("monotonic profile should have no inversion, got %v", *column.InversionM)
 	}
 	if first.VisibilityKm == nil || *first.VisibilityKm != 18 {
 		t.Errorf("visibility = %v km, want 18", first.VisibilityKm)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"math"
 	"net/http"
 	"net/url"
@@ -18,40 +19,58 @@ type openMeteoDetailResponse struct {
 	Longitude    float64 `json:"longitude"`
 	Timezone     string  `json:"timezone"`
 	GenerationMS float64 `json:"generationtime_ms"`
-	Hourly       *struct {
-		Time             []string  `json:"time"`
-		Temperature2M    []float64 `json:"temperature_2m"`
-		ApparentTemp     []float64 `json:"apparent_temperature"`
-		DewPoint2M       []float64 `json:"dew_point_2m"`
-		Humidity2M       []float64 `json:"relative_humidity_2m"`
-		Precipitation    []float64 `json:"precipitation"`
-		PrecipProb       []float64 `json:"precipitation_probability"`
-		WeatherCode      []int     `json:"weather_code"`
-		CloudCover       []float64 `json:"cloud_cover"`
-		CloudCoverLow    []float64 `json:"cloud_cover_low"`
-		CloudCoverMid    []float64 `json:"cloud_cover_mid"`
-		CloudCoverHigh   []float64 `json:"cloud_cover_high"`
-		Cloud500         []float64 `json:"cloud_cover_500hPa"`
-		Cloud700         []float64 `json:"cloud_cover_700hPa"`
-		Cloud850         []float64 `json:"cloud_cover_850hPa"`
-		Visibility       []float64 `json:"visibility"`
-		WindSpeed10M     []float64 `json:"wind_speed_10m"`
-		WindGusts10M     []float64 `json:"wind_gusts_10m"`
-		WindDirection10M []float64 `json:"wind_direction_10m"`
-		PressureMSL      []float64 `json:"pressure_msl"`
-		UVIndex          []float64 `json:"uv_index"`
-		IsDay            []int     `json:"is_day"`
+	// Elevation 是数据源网格点的地形高程（米）。用它作为观测点海拔的默认值，
+	// 比按行政区或目测估计都可靠；缺失（nil）时不填 0，交给上层降级。
+	Elevation *float64 `json:"elevation"`
+	Hourly    *struct {
+		Time             []string   `json:"time"`
+		Temperature2M    []float64  `json:"temperature_2m"`
+		ApparentTemp     []float64  `json:"apparent_temperature"`
+		DewPoint2M       []float64  `json:"dew_point_2m"`
+		Humidity2M       []float64  `json:"relative_humidity_2m"`
+		Precipitation    []float64  `json:"precipitation"`
+		PrecipProb       []float64  `json:"precipitation_probability"`
+		WeatherCode      []int      `json:"weather_code"`
+		CloudCover       []float64  `json:"cloud_cover"`
+		CloudCoverLow    []float64  `json:"cloud_cover_low"`
+		CloudCoverMid    []float64  `json:"cloud_cover_mid"`
+		CloudCoverHigh   []float64  `json:"cloud_cover_high"`
+		BoundaryLayer    []*float64 `json:"boundary_layer_height"`
+		Visibility       []float64  `json:"visibility"`
+		WindSpeed10M     []float64  `json:"wind_speed_10m"`
+		WindGusts10M     []float64  `json:"wind_gusts_10m"`
+		WindDirection10M []float64  `json:"wind_direction_10m"`
+		PressureMSL      []float64  `json:"pressure_msl"`
+		UVIndex          []float64  `json:"uv_index"`
+		IsDay            []int      `json:"is_day"`
 	} `json:"hourly"`
 }
 
-// openMeteoDetailHourlyFields 是逐时详情请求的字段清单。
-// 已实测全部字段在免费档可用（含 500/700/850 hPa 分层云量）。
-const openMeteoDetailHourlyFields = "temperature_2m,apparent_temperature,dew_point_2m," +
+// openMeteoDetailBaseFields 是逐时详情请求的固定字段清单。
+// 已实测全部字段在免费档可用；boundary_layer_height 用于判断湿层是否被困在低层。
+const openMeteoDetailBaseFields = "temperature_2m,apparent_temperature,dew_point_2m," +
 	"relative_humidity_2m,precipitation,precipitation_probability,weather_code," +
 	"cloud_cover,cloud_cover_low,cloud_cover_mid,cloud_cover_high," +
-	"cloud_cover_500hPa,cloud_cover_700hPa,cloud_cover_850hPa," +
+	"boundary_layer_height," +
 	"visibility,wind_speed_10m,wind_gusts_10m,wind_direction_10m," +
 	"pressure_msl,uv_index,is_day"
+
+// openMeteoDetailHourlyFields 在固定字段后追加分层场。
+// 分层清单由 cloudProfileLevels 单一真值生成，避免"请求了什么"与"剖面画了什么"
+// 分别硬编码而悄悄漂移——v0.8.0 曾因只取三层导致前端无从绘制剖面。
+func openMeteoDetailHourlyFields() string {
+	var builder strings.Builder
+	builder.WriteString(openMeteoDetailBaseFields)
+	for _, hPa := range cloudProfileLevels {
+		builder.WriteString(",")
+		builder.WriteString(levelSeriesKey("cloud_cover", hPa))
+		builder.WriteString(",")
+		builder.WriteString(levelSeriesKey("geopotential_height", hPa))
+		builder.WriteString(",")
+		builder.WriteString(levelSeriesKey("temperature", hPa))
+	}
+	return builder.String()
+}
 
 // WeatherDetail 实现 DetailProvider，返回逐时预报 + 天文事件 + 派生指数。
 func (p *OpenMeteoProvider) WeatherDetail(ctx context.Context, request DetailRequest) (ForecastDetail, error) {
@@ -108,7 +127,7 @@ func (p *OpenMeteoProvider) WeatherDetail(ctx context.Context, request DetailReq
 	params := url.Values{
 		"latitude":   {fmt.Sprintf("%.4f", wgsLat)},
 		"longitude":  {fmt.Sprintf("%.4f", wgsLng)},
-		"hourly":     {openMeteoDetailHourlyFields},
+		"hourly":     {openMeteoDetailHourlyFields()},
 		"timezone":   {tz},
 		"start_date": {targetDate.Format("2006-01-02")},
 		"end_date":   {targetDate.AddDate(0, 0, days-1).Format("2006-01-02")},
@@ -135,10 +154,18 @@ func (p *OpenMeteoProvider) WeatherDetail(ctx context.Context, request DetailReq
 			fmt.Errorf("open-meteo detail api status %d", resp.StatusCode)
 	}
 
+	// 一次性读入 body 后解两次：一次按固定字段，一次按分层字段。
+	// 分层数量随 cloudProfileLevels 变化，用 map 承接比给 30 个结构体字段更稳，
+	// 也不会在新增一层时忘记同步解析代码。
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return ForecastDetail{Provider: p.ID(), Available: false, Reason: "read_failed"}, err
+	}
 	var payload openMeteoDetailResponse
-	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+	if err := json.Unmarshal(body, &payload); err != nil {
 		return ForecastDetail{Provider: p.ID(), Available: false, Reason: "decode_failed"}, err
 	}
+	levelSeries := decodeOpenMeteoLevelSeries(body)
 	if payload.Hourly == nil || len(payload.Hourly.Time) == 0 {
 		return ForecastDetail{
 			Provider:  p.ID(),
@@ -174,9 +201,6 @@ func (p *OpenMeteoProvider) WeatherDetail(ctx context.Context, request DetailReq
 		point.CloudCoverLow = percentAt(payload.Hourly.CloudCoverLow, i)
 		point.CloudCoverMid = percentAt(payload.Hourly.CloudCoverMid, i)
 		point.CloudCoverHigh = percentAt(payload.Hourly.CloudCoverHigh, i)
-		point.Cloud500hPa = percentAt(payload.Hourly.Cloud500, i)
-		point.Cloud700hPa = percentAt(payload.Hourly.Cloud700, i)
-		point.Cloud850hPa = percentAt(payload.Hourly.Cloud850, i)
 		if v := floatAt(payload.Hourly.Visibility, i); v != nil {
 			km := math.Round(*v/100) / 10
 			point.VisibilityKm = &km
@@ -220,6 +244,14 @@ func (p *OpenMeteoProvider) WeatherDetail(ctx context.Context, request DetailReq
 		Days:        dayAstro,
 		Attribution: "Open-Meteo (CC BY 4.0)",
 	}
+
+	// 观测点海拔直接取数据源网格高程：比让用户手填或按行政区估算都稳，
+	// 也是云海判定"你比云顶高多少"的唯一基准。
+	if payload.Elevation != nil {
+		elevation := roundTo(*payload.Elevation, 0)
+		detail.ElevationM = &elevation
+	}
+	detail.CloudProfile = buildCloudProfile(payload.Hourly.Time, levelSeries, payload.Hourly.BoundaryLayer, "open-meteo")
 
 	for _, day := range dayAstro {
 		dayHours := HoursForDate(hours, day.Date)
@@ -380,6 +412,34 @@ func percentAt(values []float64, i int) *int {
 	return intPtr(int(math.Round(values[i])))
 }
 
+// decodeOpenMeteoLevelSeries 提取分层场序列（云量 / 位势高度 / 温度）。
+// hourly 用 map[string]json.RawMessage 承接后按需解包：某层在特定模型下缺测时
+// 该键直接不存在或解出全 nil，剖面据此显示"缺测"而不是伪造 0% 云量。
+func decodeOpenMeteoLevelSeries(body []byte) map[string][]*float64 {
+	var raw struct {
+		Hourly map[string]json.RawMessage `json:"hourly"`
+	}
+	if err := json.Unmarshal(body, &raw); err != nil || raw.Hourly == nil {
+		return nil
+	}
+	families := []string{"cloud_cover", "geopotential_height", "temperature"}
+	series := make(map[string][]*float64, len(cloudProfileLevels)*len(families))
+	for _, hPa := range cloudProfileLevels {
+		for _, family := range families {
+			key := levelSeriesKey(family, hPa)
+			data, ok := raw.Hourly[key]
+			if !ok {
+				continue
+			}
+			var values []*float64
+			if json.Unmarshal(data, &values) != nil {
+				continue
+			}
+			series[key] = values
+		}
+	}
+	return series
+}
 func intPtr(v int) *int { return &v }
 
 // FormatDetailWindow 生成人类可读的预报窗口描述，供错误信息使用。

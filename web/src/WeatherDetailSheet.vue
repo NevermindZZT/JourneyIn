@@ -6,6 +6,7 @@ import {
   providerLabel, splitWindow, sunArcPath, temperatureRange, unavailableReason,
   weatherIcon, weatherIndexLevel, windDirectionLabel,
 } from './weatherDetail.mjs'
+import CloudProfileChart from './CloudProfileChart.vue'
 
 export interface WeatherDetailPoint {
   lat: number
@@ -99,6 +100,22 @@ interface ForecastDetail {
   days?: DayAstro[]
   indices?: IndexResult[]
   attribution?: string
+  /** 观测点海拔（米），云海判定与剖面基准线的依据。 */
+  elevation_m?: number
+  /** 逐时云层高度剖面：只读派生数据，不写入 Trip。 */
+  cloud_profile?: {
+    levels_hpa?: number[]
+    hours?: Array<{
+      time: string
+      altitude_m?: Array<number | null>
+      cover_pct?: Array<number | null>
+      cloud_base_m?: number | null
+      cloud_top_m?: number | null
+      blh_m?: number | null
+    }>
+  }
+  /** 周边地形落差，缺失表示高程采样失败。 */
+  terrain?: Record<string, unknown> | null
 }
 
 const props = defineProps<{
@@ -616,6 +633,13 @@ function dayRange(date: string) {
           </p>
           <p v-if="missingNote" class="matrix-note">{{ missingNote }}</p>
         </section>
+
+        <CloudProfileChart
+          :profile="detail?.cloud_profile || null"
+          :elevation-m="detail?.elevation_m"
+          :terrain="detail?.terrain || null"
+          :current-time="nowStamp"
+        />
 
         <section v-if="day" class="weather-detail-astro" aria-label="天文时刻">
           <div class="astro-row">

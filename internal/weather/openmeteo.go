@@ -14,10 +14,12 @@ import (
 
 const defaultOpenMeteoBaseURL = "https://api.open-meteo.com/v1/forecast"
 const defaultOpenMeteoAirQualityURL = "https://air-quality-api.open-meteo.com/v1/air-quality"
+const defaultOpenMeteoElevationURL = "https://api.open-meteo.com/v1/elevation"
 
 type OpenMeteoProvider struct {
 	baseURL       string
 	airQualityURL string
+	elevationURL  string
 	client        *http.Client
 	mu            sync.RWMutex
 }
@@ -26,6 +28,7 @@ func NewOpenMeteoProvider() *OpenMeteoProvider {
 	return &OpenMeteoProvider{
 		baseURL:       defaultOpenMeteoBaseURL,
 		airQualityURL: defaultOpenMeteoAirQualityURL,
+		elevationURL:  defaultOpenMeteoElevationURL,
 		client:        &http.Client{Timeout: 10 * time.Second},
 	}
 }
@@ -57,6 +60,25 @@ func (p *OpenMeteoProvider) AirQualityBaseURL() string {
 		return defaultOpenMeteoAirQualityURL
 	}
 	return p.airQualityURL
+}
+
+// SetElevationBaseURL 覆写地形高程服务地址（测试与私有部署用）。
+func (p *OpenMeteoProvider) SetElevationBaseURL(url string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if strings.TrimSpace(url) != "" {
+		p.elevationURL = strings.TrimSpace(url)
+	}
+}
+
+// ElevationBaseURL 返回地形高程服务地址。
+func (p *OpenMeteoProvider) ElevationBaseURL() string {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	if p.elevationURL == "" {
+		return defaultOpenMeteoElevationURL
+	}
+	return p.elevationURL
 }
 
 type openMeteoResponse struct {

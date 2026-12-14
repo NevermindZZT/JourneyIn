@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
@@ -80,10 +81,16 @@ func TestServiceDetailReportsMissingCapability(t *testing.T) {
 
 func TestServiceDetailFallsBackToOpenMeteo(t *testing.T) {
 	// 主 Provider 无逐时能力时，必须回落到 Open-Meteo 而不是直接失败。
-	fixture := detailFixture()
+	today := time.Now().In(mustShanghai(t)).Format("2006-01-02")
+	fixture := detailFixtureOn(today)
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/air-quality" {
+		switch {
+		case r.URL.Path == "/air-quality":
 			_, _ = w.Write([]byte(`{"hourly":{"time":[],"aerosol_optical_depth":[],"pm2_5":[]}}`))
+			return
+		case strings.HasPrefix(r.URL.Path, "/elevation"):
+			w.Header().Set("Content-Type", "application/json")
+			_ = writeJSONBody(w, map[string]any{"elevation": elevationFixture()})
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -94,6 +101,7 @@ func TestServiceDetailFallsBackToOpenMeteo(t *testing.T) {
 	openMeteo := NewOpenMeteoProvider()
 	openMeteo.SetBaseURL(upstream.URL)
 	openMeteo.SetAirQualityBaseURL(upstream.URL + "/air-quality")
+	openMeteo.SetElevationBaseURL(upstream.URL + "/elevation")
 
 	registry := NewRegistry()
 	registry.Register(&nonDetailProvider{})
@@ -102,7 +110,7 @@ func TestServiceDetailFallsBackToOpenMeteo(t *testing.T) {
 
 	detail, err := service.WeatherDetail(context.Background(), ProviderQWeather, DetailRequest{
 		Location:  GeoPoint{Lat: 30.2741, Lng: 120.1551, CRS: CRSWGS84},
-		LocalDate: time.Now().UTC().Format("2006-01-02"),
+		LocalDate: today,
 		Timezone:  "Asia/Shanghai",
 	})
 	if err != nil {
@@ -114,6 +122,54 @@ func TestServiceDetailFallsBackToOpenMeteo(t *testing.T) {
 	if detail.Provider != ProviderOpenMeteo {
 		t.Errorf("provider = %q, want openmeteo after fallback", detail.Provider)
 	}
+
+	// 服务层必须补上地形，并据此产出可解释的云海指数。
+	if detail.Terrain == nil {
+		t.Fatal("expected terrain profile to be attached by the service layer")
+	}
+	// 站点 120 m，最外圈 45 m：落差 75 m。
+	if detail.Terrain.ReliefM != 75 {
+		t.Errorf("relief = %.0f, want 75", detail.Terrain.ReliefM)
+	}
+	var cloudSea *IndexResult
+	for i := range detail.Indices {
+		if detail.Indices[i].Kind == IndexCloudSea && detail.Indices[i].Date == detail.Days[0].Date {
+			cloudSea = &detail.Indices[i]
+		}
+	}
+	if cloudSea == nil {
+		t.Fatal("expected a cloud_sea index for the first day")
+	}
+	if len(cloudSea.Factors) == 0 {
+		t.Error("cloud_sea index must expose factors")
+	}
+	// 观测点 120 m、云顶 2475 m：云层压在头顶，不该给出云海结论。
+	if cloudSea.Score != 0 {
+		t.Errorf("score = %d, want 0 when the deck is 2.3 km overhead", cloudSea.Score)
+	}
+}
+
+// mustShanghai 取 Asia/Shanghai 时区，取不到时退回 UTC。
+func mustShanghai(t *testing.T) *time.Location {
+	t.Helper()
+	loc, err := time.LoadLocation("Asia/Shanghai")
+	if err != nil {
+		return time.UTC
+	}
+	return loc
+}
+
+// elevationFixture 返回地形采样点的固定高程：站点 120 m，外圈依次降低。
+func elevationFixture() []int {
+	out := make([]int, 0, 1+len(terrainRingDistances)*terrainAzimuths)
+	out = append(out, 120)
+	for _, distance := range terrainRingDistances {
+		value := 120 - distance/200
+		for k := 0; k < terrainAzimuths; k++ {
+			out = append(out, value)
+		}
+	}
+	return out
 }
 
 func TestDetailCacheKeyVariesWithVersion(t *testing.T) {

@@ -44,6 +44,11 @@ func (s *Service) WeatherDetail(ctx context.Context, providerID ProviderID, requ
 		return detail, nil
 	}
 
+	// 地形与云海指数必须在服务层补：Provider 只负责气象数据，
+	// 而地形是独立数据源、且要参与派生指数，放在这里才能同时覆盖
+	// 缓存命中与各家 Provider 的性能差异。
+	detail = s.enrichDetail(ctx, detail)
+
 	// 用 Provider 给出的 TTL，但不超过 3 小时，避免缓存过期过久。
 	ttl := detail.ExpiresAt.Sub(time.Now().UTC())
 	if ttl <= 0 || ttl > 3*time.Hour {
@@ -66,7 +71,7 @@ const detailCacheCategory = "weather_detail"
 // detailCacheVersion 参与缓存键计算。
 // 指数算法或字段语义发生变化时递增它，让旧缓存自动失效——
 // 否则升级后的一段时间里，界面仍会渲染上一版算法产出的分数与文案。
-const detailCacheVersion = "v4"
+const detailCacheVersion = "v7"
 
 // fetchDetail 按能力选择 Provider，必要时回落到 Open-Meteo。
 func (s *Service) fetchDetail(ctx context.Context, providerID ProviderID, request DetailRequest) (ForecastDetail, error) {
@@ -185,6 +190,78 @@ func (s *Service) caiyunPriority() ProviderID {
 		return ProviderCaiyun
 	}
 	return ""
+}
+
+const (
+	terrainCacheCategory = "weather_terrain"
+	// terrainCacheTTL 取 30 天：地形高程不会变，长缓存既省配额也避免
+	// 每次刷新逐时预报都多打一次高程接口。
+	terrainCacheTTL = 30 * 24 * time.Hour
+)
+
+// enrichDetail 为逐时详情补上地形落差与云海指数。
+// 幂等：缓存命中的详情已带地形，重复调用会先清掉旧的云海指数再重建，
+// 避免同一天出现两条 cloud_sea 记录。
+func (s *Service) enrichDetail(ctx context.Context, detail ForecastDetail) ForecastDetail {
+	detail.Terrain = s.terrainFor(ctx, detail.Location)
+	if detail.CloudProfile == nil || len(detail.CloudProfile.Hours) == 0 || len(detail.Days) == 0 {
+		return detail
+	}
+	indices := make([]IndexResult, 0, len(detail.Indices)+len(detail.Days))
+	for _, index := range detail.Indices {
+		if index.Kind == IndexCloudSea {
+			continue
+		}
+		indices = append(indices, index)
+	}
+	for i, day := range detail.Days {
+		var next *DayAstro
+		if i+1 < len(detail.Days) {
+			next = &detail.Days[i+1]
+		}
+		indices = append(indices, CloudSeaIndex(day, next, detail.CloudProfile.Hours, detail.ElevationM, detail.Terrain))
+	}
+	detail.Indices = indices
+	return detail
+}
+
+// terrainFor 读取（或采样并缓存）观测点周边地形。
+// 任何失败都返回 nil，由上层把"地形未知"如实呈现，绝不用 0 落差冒充平地。
+func (s *Service) terrainFor(ctx context.Context, point GeoPoint) *TerrainProfile {
+	if s.openmeteo == nil {
+		return nil
+	}
+	lat, lng := NormalizeToWGS84(point)
+	key := terrainCacheKey(lat, lng)
+	if s.store != nil {
+		if data, ok, err := s.store.GetMapCache(ctx, "weather_terrain", terrainCacheCategory, key); err == nil && ok && len(data) > 0 {
+			var profile TerrainProfile
+			if json.Unmarshal(data, &profile) == nil && len(profile.Rings) > 0 {
+				return &profile
+			}
+		}
+	}
+	profile, err := s.openmeteo.SampleTerrain(ctx, lat, lng)
+	if err != nil || profile == nil {
+		return nil
+	}
+	if s.store != nil {
+		if data, marshalErr := json.Marshal(profile); marshalErr == nil {
+			s.cacheMu.Lock()
+			_ = s.store.PutMapCache(ctx, "weather_terrain", terrainCacheCategory, key, data, time.Now().UTC().Add(terrainCacheTTL), time.Now().UTC())
+			s.cacheMu.Unlock()
+		}
+	}
+	return profile
+}
+
+// terrainCacheKey 用 0.005° 网格（约 550 m）量化坐标。
+// 比逐时预报的 2 km 网格更细：落差是本地属性，把两条相邻山谷合成一格，
+// 会直接翻转"有没有云海视野"的结论。
+func terrainCacheKey(lat, lng float64) string {
+	latGrid := math.Round(lat*200) / 200
+	lngGrid := math.Round(lng*200) / 200
+	return fmt.Sprintf("v1|%.3f,%.3f", latGrid, lngGrid)
 }
 
 // detailCacheKey 用 0.02° 网格（约 2 km）量化坐标，提高相邻规划点的命中率。
