@@ -21,10 +21,12 @@ const props = withDefaults(defineProps<{
   trip: TripDoc | null
   shareUrl?: string
   shareLinkVisible?: boolean
+  collaborationPoster?: boolean
   currentTheme?: 'light' | 'dark'
 }>(), {
   shareUrl: '',
   shareLinkVisible: true,
+  collaborationPoster: false,
   currentTheme: 'light',
 })
 
@@ -537,8 +539,8 @@ function formatWeatherBadge(stop: Stop, dayDate: string): string {
                 <BrandLogo :size="20" variant="mark" shape="squircle" class="poster-footer-logo" />
                 <span>JourneyIn 线路规划</span>
               </div>
-              <p class="footer-slogan">{{ shareLinkVisible ? "在地图上规划每一段旅程 · 扫码查看实时交互地图与导航" : "共创行程海报 · 持链接者可编辑" }}</p>
-              <span class="footer-copy">{{ shareLinkVisible ? "Made with JourneyIn · 只读快照分享" : "Made with JourneyIn · 共创行程海报" }}</span>
+              <p class="footer-slogan">{{ shareLinkVisible ? "在地图上规划每一段旅程 · 扫码查看实时交互地图与导航" : collaborationPoster ? "共创行程海报 · 持链接者可编辑" : "把每一段旅程放在地图上 · 保存为图片分享" }}</p>
+              <span class="footer-copy">{{ shareLinkVisible ? "Made with JourneyIn · 只读快照分享" : collaborationPoster ? "Made with JourneyIn · 共创行程海报" : "Made with JourneyIn · 行程海报" }}</span>
             </div>
             <div v-if="shareLinkVisible" class="footer-qr">
               <QrcodeVue

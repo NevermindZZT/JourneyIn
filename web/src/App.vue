@@ -6442,8 +6442,8 @@ function openShareModal() {
 function openTripPosterFromShare() {
   openTripPoster()
 }
-async function createShare(options?: { expiryType?: '1d' | '7d' | '30d' | '90d' | 'permanent' | 'custom'; customDays?: number; refreshExisting?: boolean }) {
-  if (!isAdmin.value || !selected.value) return
+async function createShare(options?: { expiryType?: '1d' | '7d' | '30d' | '90d' | 'permanent' | 'custom'; customDays?: number; refreshExisting?: boolean }): Promise<boolean> {
+  if (!isAdmin.value || !selected.value || shareGenerating.value) return false
   const tripID = selected.value.id
   const type = options?.expiryType || shareExpiryType.value
   let ttlSeconds: number | undefined = undefined
@@ -6474,9 +6474,10 @@ async function createShare(options?: { expiryType?: '1d' | '7d' | '30d' | '90d' 
   })()
   if (options?.refreshExisting && !existingToken) {
     error.value = '找不到当前分享链接，请先创建分享链接'
-    return
+    return false
   }
 
+  shareExpiryType.value = type
   shareGenerating.value = true
   actionLoading.value = true
   error.value = ''
@@ -6509,8 +6510,10 @@ async function createShare(options?: { expiryType?: '1d' | '7d' | '30d' | '90d' 
     shareNoticeTitle.value = payload.refreshed ? '只读分享已更新' : '只读分享已创建'
     shareNoticeVisible.value = true
     saveShareState(tripID)
+    return true
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : '分享链接创建失败'
+    return false
   } finally {
     actionLoading.value = false
     shareGenerating.value = false
@@ -6577,8 +6580,27 @@ const effectiveTheme = computed<'light' | 'dark'>(() => {
   }
   return theme.value === 'dark' ? 'dark' : 'light'
 })
-function openTripPoster() {
-  posterModalOpen.value = true
+const posterShareLinkVisible = computed(() => shareMode || (ownerWorkspace.value && Boolean(shareURL.value)))
+let posterOpeningPromise: Promise<void> | null = null
+async function openTripPoster() {
+  if (posterModalOpen.value) return
+  if (posterOpeningPromise) return posterOpeningPromise
+  posterOpeningPromise = (async () => {
+    if (ownerWorkspace.value && isAdmin.value && selected.value && !shareURL.value) {
+      // 海报里的二维码必须指向可访问的公开分享链接；行程尚未分享时先生成只读分享。
+      const created = await createShare({ expiryType: '7d' })
+      if (!created || !shareURL.value) {
+        window.alert('无法创建行程分享链接，海报暂未打开：' + (error.value || '请稍后重试'))
+        return
+      }
+    }
+    posterModalOpen.value = true
+  })()
+  try {
+    await posterOpeningPromise
+  } finally {
+    posterOpeningPromise = null
+  }
 }
 function openTripAnimation() {
   animationModalOpen.value = true
@@ -6588,7 +6610,7 @@ async function openPosterForTrip(trip: TripSummary) {
   if (selected.value?.id !== trip.id) {
     await selectTrip(trip)
   }
-  posterModalOpen.value = true
+  await openTripPoster()
 }
 async function openAnimationForTrip(trip: TripSummary) {
   tripMenuID.value = ''
@@ -8926,7 +8948,8 @@ onUnmounted(() => {
         :is-open="posterModalOpen"
         :trip="tripDocument"
         :share-url="shareURL"
-        :share-link-visible="ownerWorkspace || shareMode"
+        :share-link-visible="posterShareLinkVisible"
+        :collaboration-poster="collaborationMode"
         :current-theme="effectiveTheme"
         @close="posterModalOpen = false"
         @create-share="createShare"
