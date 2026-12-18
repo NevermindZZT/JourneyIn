@@ -638,7 +638,7 @@ const mobileMapToolsOpen = ref(false)
 const detailCollapsed = ref(localStorage.getItem('journeyin.detailCollapsed') === 'true')
 const tripView = ref<'list' | 'detail' | 'atlas' | 'radar'>('list')
 type SheetBreakpoint = 'peek' | 'half' | 'expanded'
-type JourneyLayer = 'list' | 'trip' | 'stop' | 'substop'
+type JourneyLayer = 'list' | 'trip' | 'stop' | 'substop' | 'atlas' | 'radar'
 const sheetBreakpoint = ref<SheetBreakpoint>('half')
 type JourneySection = 'overview' | 'itinerary'
 const journeySection = ref<JourneySection>('itinerary')
@@ -1094,7 +1094,18 @@ type NavigationURLState = {
   sheet?: SheetBreakpoint
 }
 
-type JourneyHistoryState = { journeyin?: NavigationURLState & { depth: number } }
+type JourneyHistoryState = { journeyin?: NavigationURLState & { depth: number; overlayGuard?: number } }
+
+// 所有会遮挡当前页面的弹层、抽屉、菜单与编辑态都按打开顺序压入返回栈。
+// 历史栈中只额外保留一条守卫记录（overlayGuard），返回时逐级关闭栈顶弹层。
+const backLayerStack: string[] = []
+let overlayGuardSequence = 0
+let overlayGuardActiveId = 0
+let pendingOverlayGuardPop = false
+let guardReconcileScheduled = false
+let guardReconcileSuppressed = false
+type PendingNavigationWrite = { mode: 'push' | 'replace'; state: NavigationURLState; url: string }
+const pendingNavigationWrites: PendingNavigationWrite[] = []
 
 function validSheet(value: string | null): SheetBreakpoint {
   return value === 'peek' || value === 'expanded' ? value : 'half'
@@ -1105,45 +1116,126 @@ function readNavigationURL(): NavigationURLState {
   const tripID = params.get('trip') || undefined
   const stopID = params.get('stop') || undefined
   const subStopID = params.get('substop') || undefined
+  const viewValue = params.get('view')
   const dayValue = params.get('day')
   const parsedDay = dayValue && dayValue !== 'all' ? Number(dayValue) : 'all'
   const day = parsedDay === 'all' || Number.isInteger(parsedDay) && parsedDay > 0 ? parsedDay : 'all'
-  const layer: JourneyLayer = subStopID ? 'substop' : stopID ? 'stop' : tripID ? 'trip' : 'list'
+  const layer: JourneyLayer = subStopID ? 'substop' : stopID ? 'stop' : tripID ? 'trip' : viewValue === 'atlas' ? 'atlas' : viewValue === 'radar' ? 'radar' : 'list'
   return { layer, tripID, stopID, subStopID, day, sheet: validSheet(params.get('sheet')) }
 }
 
 function currentNavigationState(): NavigationURLState {
-  if (tripView.value !== 'detail' || !selected.value) return { layer: 'list' }
-  return {
-    layer: selectedSubStopId.value ? 'substop' : selectedStopId.value ? 'stop' : 'trip',
-    tripID: selected.value.id,
-    stopID: selectedStopId.value || undefined,
-    subStopID: selectedSubStopId.value || undefined,
-    day: selectedDay.value,
-    sheet: sheetBreakpoint.value,
+  if (tripView.value === 'detail' && selected.value) {
+    return {
+      layer: selectedSubStopId.value ? 'substop' : selectedStopId.value ? 'stop' : 'trip',
+      tripID: selected.value.id,
+      stopID: selectedStopId.value || undefined,
+      subStopID: selectedSubStopId.value || undefined,
+      day: selectedDay.value,
+      sheet: sheetBreakpoint.value,
+    }
   }
+  if (tripView.value === 'atlas') return { layer: 'atlas' }
+  if (tripView.value === 'radar') return { layer: 'radar' }
+  return { layer: 'list' }
 }
 
-function syncNavigationURL(mode: 'push' | 'replace' = 'replace', state = currentNavigationState()) {
-  if (readOnlyView.value || prototypeMode || collaborationMode) return
+function buildNavigationURL(state: NavigationURLState) {
   const url = new URL(window.location.href)
-  for (const key of ['trip', 'stop', 'substop', 'day', 'sheet']) url.searchParams.delete(key)
-  if (state.tripID && state.layer !== 'list') {
+  for (const key of ['view', 'trip', 'stop', 'substop', 'day', 'sheet']) url.searchParams.delete(key)
+  if (state.layer === 'atlas' || state.layer === 'radar') {
+    url.searchParams.set('view', state.layer)
+  } else if (state.tripID && state.layer !== 'list') {
     url.searchParams.set('trip', state.tripID)
     if (state.stopID) url.searchParams.set('stop', state.stopID)
     if (state.subStopID) url.searchParams.set('substop', state.subStopID)
     if (state.day !== undefined) url.searchParams.set('day', String(state.day))
     if (state.sheet) url.searchParams.set('sheet', state.sheet)
   }
-  const current = window.history.state as JourneyHistoryState | null
-  const currentDepth = current?.journeyin?.depth || 0
-  const nextState: JourneyHistoryState = { journeyin: { ...state, depth: mode === 'push' ? currentDepth + 1 : currentDepth } }
-  if (mode === 'push') window.history.pushState(nextState, '', url.toString())
-  else window.history.replaceState(nextState, '', url.toString())
+  return url.toString()
+}
+
+function currentHistoryEntry(): JourneyHistoryState['journeyin'] | null {
+  return (window.history.state as JourneyHistoryState | null)?.journeyin || null
+}
+
+function pushOverlayHistoryGuard() {
+  if (typeof window === 'undefined') return
+  const current = currentHistoryEntry()
+  if (current?.overlayGuard) {
+    overlayGuardActiveId = current.overlayGuard
+    return
+  }
+  overlayGuardSequence += 1
+  const base: NavigationURLState & { depth: number } = current ? { ...current } : { ...readNavigationURL(), depth: 0 }
+  delete (base as { overlayGuard?: number }).overlayGuard
+  window.history.pushState({ journeyin: { ...base, overlayGuard: overlayGuardSequence } }, '', window.location.href)
+  overlayGuardActiveId = overlayGuardSequence
+}
+
+function writeNavigationHistoryEntryNow(mode: 'push' | 'replace', state: NavigationURLState, url: string) {
+  const current = currentHistoryEntry()
+  const onGuard = Boolean(current?.overlayGuard)
+  const depth = current?.depth || 0
+  if (mode === 'push' && !onGuard) {
+    window.history.pushState({ journeyin: { ...state, depth: depth + 1 } }, '', url)
+  } else if (mode === 'push' && onGuard) {
+    window.history.replaceState({ journeyin: { ...state, depth: depth + 1 } }, '', url)
+    overlayGuardActiveId = 0
+  } else {
+    window.history.replaceState({ journeyin: { ...state, depth } }, '', url)
+    if (onGuard) overlayGuardActiveId = 0
+  }
+  if (backLayerStack.length > 0) pushOverlayHistoryGuard()
+}
+
+function writeNavigationHistoryEntry(mode: 'push' | 'replace', state: NavigationURLState, url: string) {
+  if (pendingOverlayGuardPop) {
+    pendingNavigationWrites.push({ mode, state, url })
+    return
+  }
+  writeNavigationHistoryEntryNow(mode, state, url)
+}
+
+function reconcileOverlayHistoryGuard() {
+  if (typeof window === 'undefined' || guardReconcileSuppressed || pendingOverlayGuardPop) return
+  const hasLayers = backLayerStack.length > 0
+  const current = currentHistoryEntry()
+  const onGuard = Boolean(current?.overlayGuard)
+  if (hasLayers && !onGuard) {
+    pushOverlayHistoryGuard()
+  } else if (!hasLayers && onGuard) {
+    pendingOverlayGuardPop = true
+    overlayGuardActiveId = 0
+    window.history.back()
+  }
+}
+
+function scheduleOverlayHistoryGuardReconcile() {
+  if (guardReconcileScheduled) return
+  guardReconcileScheduled = true
+  queueMicrotask(() => {
+    guardReconcileScheduled = false
+    reconcileOverlayHistoryGuard()
+  })
+}
+
+function syncNavigationURL(mode: 'push' | 'replace' = 'replace', state = currentNavigationState()) {
+  if (readOnlyView.value || prototypeMode || collaborationMode) return
+  writeNavigationHistoryEntry(mode, state, buildNavigationURL(state))
 }
 
 function ensureNavigationHistory() {
-  if (readOnlyView.value || prototypeMode || collaborationMode || window.history.state?.journeyin) return
+  if (prototypeMode) return
+  const existing = currentHistoryEntry()
+  if (existing?.overlayGuard) {
+    // 刷新时若停在弹层守卫记录上，先退回底层记录，避免返回键多出一层同路由空跳。
+    pendingOverlayGuardPop = true
+    overlayGuardActiveId = 0
+    window.history.back()
+    return
+  }
+  if (readOnlyView.value || collaborationMode || existing) return
   syncNavigationURL('replace', readNavigationURL())
 }
 
@@ -1410,6 +1502,7 @@ function startSheetDrag(event: PointerEvent) {
 
 function navigateToList(mode: 'push' | 'replace' = 'push') {
   if (readOnlyView.value || collaborationMode) return
+  const alreadyList = tripView.value === 'list' && !selected.value
   historyOpen.value = false
   historyView.value = null
   cancelEditTripDetails()
@@ -1426,7 +1519,7 @@ function navigateToList(mode: 'push' | 'replace' = 'push') {
   detailMoreOpen.value = false
   cancelEditStopDate()
   resetMapSDK()
-  syncNavigationURL(mode, { layer: 'list' })
+  syncNavigationURL(mode === 'push' && alreadyList ? 'replace' : mode, { layer: 'list' })
 }
 
 function navigateToTrip(trip: TripSummary, mode: 'push' | 'replace' = 'push') {
@@ -1465,6 +1558,20 @@ function navigateToStop(stop: Stop | SubStop, parent: Stop | null = null, mode: 
 }
 
 async function applyNavigationRoute(route: NavigationURLState) {
+  if (route.layer === 'atlas' || route.layer === 'radar') {
+    if (!ownerWorkspace.value) {
+      if (!readOnlyView.value) navigateToList('replace')
+      return
+    }
+    if (route.layer === 'atlas') {
+      if (tripView.value !== 'atlas' || selected.value) activateAtlasView()
+      syncNavigationURL('replace', { layer: 'atlas' })
+    } else {
+      if (tripView.value !== 'radar' || selected.value) activateRadarView()
+      syncNavigationURL('replace', { layer: 'radar' })
+    }
+    return
+  }
   if (route.layer === 'list' || !route.tripID) {
     if (readOnlyView.value) return
     navigateToList('replace')
@@ -1502,7 +1609,39 @@ async function applyNavigationRoute(route: NavigationURLState) {
 }
 
 async function handleNavigationPopState() {
-  if (readOnlyView.value || prototypeMode) return
+  if (prototypeMode) return
+  // 手动关闭最后一个弹层时会 history.back() 移除守卫，这次 popstate 只负责收尾。
+  if (pendingOverlayGuardPop) {
+    pendingOverlayGuardPop = false
+    overlayGuardActiveId = 0
+    const queued = pendingNavigationWrites.splice(0, pendingNavigationWrites.length)
+    for (const write of queued) writeNavigationHistoryEntryNow(write.mode, write.state, write.url)
+    reconcileOverlayHistoryGuard()
+    return
+  }
+  const historyEntry = currentHistoryEntry()
+  // 前进到已失效的守卫记录时，不重复应用路由。
+  if (historyEntry?.overlayGuard) {
+    if (backLayerStack.length > 0) {
+      overlayGuardActiveId = historyEntry.overlayGuard
+      return
+    }
+    // 前进到已关闭弹层留下的守卫记录：清理标记并退回底层记录，避免多出一层同路由历史。
+    const { overlayGuard: _staleGuard, ...rest } = historyEntry
+    window.history.replaceState({ journeyin: rest }, '', window.location.href)
+    pendingOverlayGuardPop = true
+    overlayGuardActiveId = 0
+    window.history.back()
+    return
+  }
+  // 系统返回/浏览器返回消费了守卫记录：逐级关闭最上层弹层。
+  if (overlayGuardActiveId > 0) {
+    overlayGuardActiveId = 0
+    closeTopBackLayerFromHistory()
+    reconcileOverlayHistoryGuard()
+    return
+  }
+  if (readOnlyView.value || collaborationMode) return
   const sequence = ++navigationSequence
   navigationApplying.value = true
   try {
@@ -2281,6 +2420,7 @@ async function loadTrips() {
     const route = readNavigationURL()
     const nextTrip = route.tripID ? trips.value.find(trip => trip.id === route.tripID) : null
     if (nextTrip) await applyNavigationRoute(route)
+    else if ((route.layer === 'atlas' || route.layer === 'radar') && ownerWorkspace.value) await applyNavigationRoute(route)
     else {
       selected.value = null
       tripDocument.value = null
@@ -4332,7 +4472,8 @@ function selectRadarMonitorFromMap(monitorID: string) {
   travelRadarViewRef.value?.selectMonitorFromMap?.(monitorID)
 }
 
-function navigateToRadar() {
+function activateRadarView() {
+  const alreadyRadar = tripView.value === 'radar'
   historyOpen.value = false
   historyView.value = null
   selected.value = null
@@ -4348,11 +4489,18 @@ function navigateToRadar() {
   selectedRadarEvaluation.value = null
   visibleRadarMonitorIDs.value = null
   radarMapInitialFitDone = false
+  selectedPhotoCluster.value = null
   mapError.value = ''
   mapWarning.value = ''
   resetMapSDK()
   void loadRadarSummary()
   void nextTick().then(() => { void renderMap({ preserveView: false }) })
+  return alreadyRadar
+}
+
+function navigateToRadar() {
+  const alreadyRadar = activateRadarView()
+  syncNavigationURL(alreadyRadar ? 'replace' : 'push', { layer: 'radar' })
 }
 
 function openNewMonitor() {
@@ -4452,7 +4600,8 @@ async function handleRadarOpenTrip(tripID: string) {
   }
 }
 
-function navigateToAtlas() {
+function activateAtlasView() {
+  const alreadyAtlas = tripView.value === 'atlas'
   historyOpen.value = false
   historyView.value = null
   selected.value = null
@@ -4470,6 +4619,12 @@ function navigateToAtlas() {
   if (isAdmin.value) atlasTasks.push(loadPhotoStatus().then(() => loadAtlasPhotos()))
   else atlasPhotos.value = []
   void Promise.all(atlasTasks).then(() => { void nextTick().then(() => renderAtlasMap()) })
+  return alreadyAtlas
+}
+
+function navigateToAtlas() {
+  const alreadyAtlas = activateAtlasView()
+  syncNavigationURL(alreadyAtlas ? 'replace' : 'push', { layer: 'atlas' })
 }
 
 function selectAtlasTrip(item: AtlasTripItem) {
@@ -6285,7 +6440,6 @@ function openShareModal() {
   void loadCollaborationShares(selected.value.id)
 }
 function openTripPosterFromShare() {
-  shareModalOpen.value = false
   openTripPoster()
 }
 async function createShare(options?: { expiryType?: '1d' | '7d' | '30d' | '90d' | 'permanent' | 'custom'; customDays?: number; refreshExisting?: boolean }) {
@@ -7061,6 +7215,91 @@ function setTheme(value: Theme) { theme.value = value; applyTheme() }
 function setLightPalette(value: LightPalette) { lightPalette.value = value; applyTheme() }
 function setDarkPalette(value: DarkPalette) { darkPalette.value = value; applyTheme() }
 function systemThemeChanged() { if (theme.value === 'system') applyTheme() }
+
+type BackLayerDefinition = { key: string; active: () => boolean; close: () => void }
+
+function closeRadarMonitorDetail() {
+  const view = travelRadarViewRef.value
+  if (typeof view?.returnToList === 'function') {
+    void view.returnToList()
+    return
+  }
+  selectedRadarMonitorID.value = ''
+  selectedRadarEvaluation.value = null
+}
+
+// 定义顺序用于同一时刻变化时的稳定排序；实际层级顺序按打开先后动态维护。
+const backLayerDefs: BackLayerDefinition[] = [
+  { key: 'substop-local', active: () => (readOnlyView.value || collaborationMode) && Boolean(selectedSubStopId.value), close: navigateBackFromSubStop },
+  { key: 'stop-local', active: () => (readOnlyView.value || collaborationMode) && Boolean(selectedStopId.value), close: navigateBackFromStop },
+  { key: 'history-view', active: () => Boolean(historyView.value), close: () => { void exitTripHistory() } },
+  { key: 'radar-monitor', active: () => tripView.value === 'radar' && Boolean(selectedRadarMonitorID.value), close: closeRadarMonitorDetail },
+  { key: 'trip-menu', active: () => Boolean(tripMenuID.value), close: () => { tripMenuID.value = '' } },
+  { key: 'mobile-map-tools', active: () => mobileMapToolsOpen.value, close: () => { mobileMapToolsOpen.value = false } },
+  { key: 'detail-more', active: () => detailMoreOpen.value, close: () => { detailMoreOpen.value = false } },
+  { key: 'reorder-mode', active: () => reorderMode.value, close: () => { reorderMode.value = false; reorderMessage.value = '' } },
+  { key: 'stop-date-edit', active: () => stopDateEditing.value, close: cancelEditStopDate },
+  { key: 'daily-content-edit', active: () => Boolean(dailyContentEditingDayID.value), close: cancelEditDailyContent },
+  { key: 'description-edit', active: () => descriptionEditing.value, close: cancelEditDescription },
+  { key: 'description-fullscreen', active: () => descriptionFullscreen.value && descriptionEditing.value, close: closeDescriptionFullscreen },
+  { key: 'trip-description-edit', active: () => tripDescriptionEditing.value, close: cancelEditTripDescription },
+  { key: 'trip-description-fullscreen', active: () => tripDescriptionFullscreen.value && tripDescriptionEditing.value, close: closeTripDescriptionFullscreen },
+  { key: 'search-panel', active: () => panelMode.value === 'search', close: closeJourneySearch },
+  { key: 'map-pick-mode', active: () => mapPickMode.value, close: cancelMapPick },
+  { key: 'map-pick', active: () => mapPickOpen.value, close: cancelMapPick },
+  { key: 'point-editor', active: () => pointEditorOpen.value, close: cancelEditPoint },
+  { key: 'trip-details-edit', active: () => tripDetailsEditing.value, close: cancelEditTripDetails },
+  { key: 'history-modal', active: () => historyOpen.value, close: () => { historyOpen.value = false } },
+  { key: 'photo-drawer', active: () => Boolean(selectedPhotoCluster.value), close: () => { selectedPhotoCluster.value = null } },
+  { key: 'photo-preview', active: () => Boolean(previewPhoto.value), close: () => closePhotoPreview() },
+  { key: 'weather-detail', active: () => Boolean(weatherDetailTarget.value), close: closeWeatherDetail },
+  { key: 'share-transfer', active: () => shareTransferDialogOpen.value, close: () => { shareTransferDialogOpen.value = false } },
+  { key: 'share-bundle', active: () => shareBundleDialogOpen.value, close: () => { shareBundleDialogOpen.value = false } },
+  { key: 'share-import', active: () => shareImportDialogOpen.value, close: () => { shareImportDialogOpen.value = false } },
+  { key: 'share-modal', active: () => shareModalOpen.value, close: () => { shareModalOpen.value = false } },
+  { key: 'poster', active: () => posterModalOpen.value, close: () => { posterModalOpen.value = false } },
+  { key: 'animation', active: () => animationModalOpen.value, close: () => { animationModalOpen.value = false } },
+  { key: 'monitor-edit', active: () => monitorEditModalOpen.value, close: () => { monitorEditModalOpen.value = false } },
+  { key: 'settings', active: () => settingsOpen.value, close: () => { settingsOpen.value = false } },
+  { key: 'managed-user-form', active: () => managedUserFormOpen.value, close: resetManagedUserForm },
+  { key: 'token-dialog', active: () => Boolean(tokenUserID.value), close: closeUserTokenDialog },
+  { key: 'new-trip', active: () => newTripOpen.value, close: () => { newTripOpen.value = false } },
+  { key: 'auth', active: () => authOpen.value, close: () => { authOpen.value = false } },
+]
+
+const backLayerSnapshot = computed(() => backLayerDefs.map(layer => layer.active() ? '1' : '0').join(''))
+
+function closeTopBackLayerFromHistory() {
+  const key = backLayerStack[backLayerStack.length - 1]
+  if (!key) return false
+  const definition = backLayerDefs.find(layer => layer.key === key)
+  if (!definition) return false
+  guardReconcileSuppressed = true
+  try {
+    definition.close()
+  } finally {
+    guardReconcileSuppressed = false
+  }
+  return true
+}
+
+watch(backLayerSnapshot, (now, previous = '') => {
+  for (let index = 0; index < backLayerDefs.length; index += 1) {
+    const key = backLayerDefs[index].key
+    const active = now[index] === '1'
+    const wasActive = previous[index] === '1'
+    if (!active && wasActive) {
+      const stackIndex = backLayerStack.indexOf(key)
+      if (stackIndex >= 0) backLayerStack.splice(stackIndex, 1)
+    } else if (active && !wasActive) {
+      const stackIndex = backLayerStack.indexOf(key)
+      if (stackIndex >= 0) backLayerStack.splice(stackIndex, 1)
+      backLayerStack.push(key)
+    }
+  }
+  scheduleOverlayHistoryGuardReconcile()
+}, { flush: 'sync' })
+
 watch(selectedDay, () => { void renderMap() })
 watch(tripDocument, () => { void renderMap({ preserveView: true }) }, { deep: true })
 watch([sheetBreakpoint, tripView, selectedStopId, selectedSubStopId], () => {
@@ -7248,7 +7487,7 @@ onUnmounted(() => {
 
             <!-- 足迹漫游顶栏：左侧返回按钮与右侧地图选项/设置操作 -->
             <header class="workspace-topbar atlas-topbar">
-              <button class="workspace-back atlas-back-btn" type="button" aria-label="返回行程列表" @click="navigateToList()">
+              <button class="workspace-back atlas-back-btn" type="button" aria-label="返回行程列表" @click="navigateBackToList">
                 <span>‹</span><small>行程</small>
               </button>
               <div class="workspace-top-actions">
@@ -7317,7 +7556,7 @@ onUnmounted(() => {
                   >
                     <IonIcon :icon="sheetBreakpoint === 'peek' ? chevronUpOutline : chevronDownOutline" />
                   </button>
-                  <button type="button" class="panel-action-button" aria-label="返回行程列表" @click="navigateToList()">
+                  <button type="button" class="panel-action-button" aria-label="返回行程列表" @click="navigateBackToList">
                     <IonIcon :icon="closeOutline" />
                   </button>
                 </div>
@@ -7491,7 +7730,7 @@ onUnmounted(() => {
             </div>
 
             <header class="workspace-topbar atlas-topbar radar-topbar">
-              <button class="workspace-back atlas-back-btn" type="button" aria-label="返回行程列表" @click="navigateToList()"><span>‹</span><small>行程</small></button>
+              <button class="workspace-back atlas-back-btn" type="button" aria-label="返回行程列表" @click="navigateBackToList"><span>‹</span><small>行程</small></button>
               <div class="workspace-top-actions">
                 <button class="workspace-tool-trigger" type="button" :aria-expanded="mobileMapToolsOpen" aria-label="打开地图选项" @click="toggleMobileMapTools"><IonIcon :icon="mapOutline" /><span>地图选项</span></button>
                 <button v-if="isAdmin" class="workspace-more" type="button" aria-label="打开更多操作" @click="openSettings"><span>⋯</span></button>

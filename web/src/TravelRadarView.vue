@@ -320,7 +320,7 @@ function onHeaderClick(event: MouseEvent) {
   emit('sheetHeaderClick', event)
 }
 
-defineExpose({ loadMonitors, refreshMonitor, selectMonitorFromMap })
+defineExpose({ loadMonitors, refreshMonitor, selectMonitorFromMap, returnToList })
 </script>
 
 <template>
