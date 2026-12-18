@@ -726,8 +726,18 @@ function dayRange(date: string) {
 
 <style scoped>
 .weather-icon-sprite { position: absolute; width: 0; height: 0; overflow: hidden; }
-.weather-detail-backdrop { padding: max(16px, var(--safe-top)) max(12px, var(--safe-right)) max(16px, var(--safe-bottom)) max(12px, var(--safe-left)); }
-.weather-detail-panel { width: min(920px, calc(100vw - 24px)); max-height: min(880px, calc(100dvh - 32px)); display: flex; flex-direction: column; overflow: hidden; padding: 0; }
+/* 与全局 .modal-backdrop / .modal-panel 相同：遮罩留出安全区，面板最大高度必须扣除安全区，
+   否则在 PWA 沉浸式状态下，居中撑满的面板会向上下溢出，顶进状态栏。 */
+.weather-detail-backdrop {
+  --weather-pad-y-top: max(16px, var(--safe-top));
+  --weather-pad-y-bottom: max(16px, var(--safe-bottom));
+  padding: var(--weather-pad-y-top) max(12px, var(--safe-right)) var(--weather-pad-y-bottom) max(12px, var(--safe-left));
+}
+.weather-detail-panel {
+  width: min(920px, calc(100vw - max(12px, var(--safe-left)) - max(12px, var(--safe-right))));
+  max-height: min(880px, calc(100dvh - var(--weather-pad-y-top) - var(--weather-pad-y-bottom)));
+  display: flex; flex-direction: column; overflow: hidden; padding: 0;
+}
 .weather-detail-header { display: flex; min-width: 0; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 20px 22px 14px; border-bottom: 1px solid var(--line); }
 .weather-detail-header .eyebrow { margin: 0 0 2px; color: var(--p); font-size: 9px; font-weight: 900; letter-spacing: .1em; }
 .weather-detail-header h2 { margin: 0; font-size: 21px; letter-spacing: -.02em; }
@@ -937,7 +947,7 @@ function dayRange(date: string) {
 .index-note { margin: 6px 0 0; color: var(--muted); font-size: 9.5px; line-height: 1.5; }
 .weather-detail-footer { display: grid; gap: 3px; margin-top: 16px; padding-top: 10px; border-top: 1px solid var(--line); color: var(--muted); font-size: 9.5px; line-height: 1.5; }
 @media (max-width: 620px) {
-  .weather-detail-panel { width: 100%; max-height: calc(100dvh - 16px); }
+  .weather-detail-panel { width: calc(100vw - max(12px, var(--safe-left)) - max(12px, var(--safe-right))); }
   .weather-detail-header { padding: 16px 16px 12px; }
   .weather-detail-body { padding: 0 12px 16px; }
   .weather-detail-astro { grid-template-columns: 1fr; }
