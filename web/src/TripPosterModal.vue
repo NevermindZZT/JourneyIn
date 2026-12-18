@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { domToPng } from 'modern-screenshot'
 import QrcodeVue from 'qrcode.vue'
 import RouteTopologyMap from './RouteTopologyMap.vue'
@@ -34,6 +34,33 @@ const emit = defineEmits<{
 }>()
 
 const posterCardRef = ref<HTMLElement | null>(null)
+const posterScrollRef = ref<HTMLElement | null>(null)
+/** 海报固定按 560px 排版；窄屏只等比缩放预览，导出仍按原始尺寸渲染。 */
+const POSTER_CARD_WIDTH = 560
+const previewScale = ref(1)
+const previewCardHeight = ref(0)
+let previewObserver: ResizeObserver | null = null
+
+function updatePosterPreviewScale() {
+  const wrapper = posterScrollRef.value
+  const card = posterCardRef.value
+  if (!wrapper || !card) return
+  const style = getComputedStyle(wrapper)
+  const horizontalPadding = (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0)
+  const available = Math.max(1, wrapper.clientWidth - horizontalPadding)
+  previewScale.value = Math.min(1, available / POSTER_CARD_WIDTH)
+  previewCardHeight.value = card.offsetHeight
+}
+
+const previewSlotStyle = computed(() => ({
+  width: Math.floor(POSTER_CARD_WIDTH * previewScale.value) + 'px',
+  height: previewCardHeight.value > 0 ? Math.ceil(previewCardHeight.value * previewScale.value) + 'px' : 'auto',
+}))
+const previewScalerStyle = computed(() => ({
+  width: POSTER_CARD_WIDTH + 'px',
+  transform: `scale(${previewScale.value})`,
+  transformOrigin: 'top left',
+}))
 const posterTheme = ref<'light' | 'dark'>('light')
 const posterLayout = ref<'long' | 'day'>('long')
 const topologyLabelDensity = ref<'simple' | 'detailed'>('simple')
@@ -48,13 +75,33 @@ watch(() => props.currentTheme, (val) => {
   if (val) posterTheme.value = val
 }, { immediate: true })
 
-watch(() => props.isOpen, (open) => {
+watch(() => props.isOpen, async (open) => {
+  previewObserver?.disconnect()
+  previewObserver = null
   if (open) {
     generatedImage.value = ''
     toastMessage.value = ''
     activeDayIndex.value = 0
     topologyLabelDensity.value = 'simple'
+    await nextTick()
+    updatePosterPreviewScale()
+    if (typeof ResizeObserver !== 'undefined' && posterScrollRef.value && posterCardRef.value) {
+      previewObserver = new ResizeObserver(() => updatePosterPreviewScale())
+      previewObserver.observe(posterScrollRef.value)
+      previewObserver.observe(posterCardRef.value)
+    }
   }
+}, { immediate: true })
+
+watch([posterLayout, posterTheme, descLinesMode, topologyLabelDensity, activeDayIndex, () => props.trip], async () => {
+  if (!props.isOpen) return
+  await nextTick()
+  updatePosterPreviewScale()
+})
+
+onBeforeUnmount(() => {
+  previewObserver?.disconnect()
+  previewObserver = null
 })
 
 const fallbackShareUrl = computed(() => {
@@ -158,7 +205,8 @@ function stripMarkdown(text?: string) {
 }
 
 async function exportImage() {
-  if (!posterCardRef.value) return
+  const card = posterCardRef.value
+  if (!card) return
   isGenerating.value = true
   toastMessage.value = '正在渲染高清海报…'
 
@@ -167,8 +215,11 @@ async function exportImage() {
     // 等待微任务完成以确保 DOM 状态稳定
     await new Promise(r => setTimeout(r, 150))
 
-    const dataUrl = await domToPng(posterCardRef.value, {
+    const dataUrl = await domToPng(card, {
       scale: 2, // 2x Retina 高清导出
+      // 显式传入未缩放的原始尺寸：预览区可能用 CSS transform 缩放，避免导出取到缩放后的边界。
+      width: POSTER_CARD_WIDTH,
+      height: card.offsetHeight,
       backgroundColor: posterTheme.value === 'dark' ? '#0f172a' : '#ffffff',
     })
 
@@ -376,7 +427,9 @@ function formatWeatherBadge(stop: Stop, dayDate: string): string {
       </div>
 
       <!-- 海报渲染与预览区 (外层可滚动) -->
-      <div class="poster-scroll-wrapper">
+      <div ref="posterScrollRef" class="poster-scroll-wrapper">
+        <div class="poster-preview-slot" :style="previewSlotStyle">
+          <div class="poster-preview-scaler" :style="previewScalerStyle">
         <!-- 真正被截取生成图片的核心 DOM 容器 -->
         <div
           ref="posterCardRef"
@@ -498,6 +551,8 @@ function formatWeatherBadge(stop: Stop, dayDate: string): string {
             </div>
           </footer>
         </div>
+          </div>
+        </div>
       </div>
 
       <!-- 提示反馈信息 -->
@@ -533,6 +588,8 @@ function formatWeatherBadge(stop: Stop, dayDate: string): string {
 
 <style scoped>
 .poster-modal-backdrop {
+  --poster-pad-y-top: max(16px, var(--safe-top));
+  --poster-pad-y-bottom: max(16px, var(--safe-bottom));
   position: fixed;
   inset: 0;
   background-color: color-mix(in srgb, #000 68%, transparent);
@@ -541,7 +598,8 @@ function formatWeatherBadge(stop: Stop, dayDate: string): string {
   align-items: center;
   justify-content: center;
   z-index: 9999;
-  padding: 16px;
+  /* 与全局弹窗一致：遮罩避开 PWA 沉浸式状态栏与底部安全区。 */
+  padding: var(--poster-pad-y-top) max(16px, var(--safe-right)) var(--poster-pad-y-bottom) max(16px, var(--safe-left));
 }
 
 .poster-modal-panel {
@@ -552,22 +610,28 @@ function formatWeatherBadge(stop: Stop, dayDate: string): string {
   border-radius: 24px;
   width: 100%;
   max-width: 660px;
-  height: min(92vh, 880px);
+  height: min(92dvh, 880px, calc(100dvh - var(--poster-pad-y-top) - var(--poster-pad-y-bottom)));
+  max-height: calc(100dvh - var(--poster-pad-y-top) - var(--poster-pad-y-bottom));
   display: flex;
   flex-direction: column;
   box-shadow: 0 24px 80px color-mix(in srgb, #000 45%, transparent);
   overflow: hidden;
+  /* 覆盖全局 .modal-panel 的 28px 内边距，让顶栏、控制条、预览区和操作栏贴合面板圆角。 */
+  padding: 0;
 }
 
 .poster-modal-header {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding: 16px 24px;
+  gap: 12px;
+  /* 右侧留出 .modal-close 的绝对定位空间，避免标题与关闭按钮重叠。 */
+  padding: 18px 64px 16px 24px;
   background: var(--surface);
   border-bottom: 1px solid var(--line);
   flex-shrink: 0;
 }
+.poster-modal-header > div { min-width: 0; }
 
 .poster-modal-header h2 {
   margin: 0;
@@ -588,7 +652,7 @@ function formatWeatherBadge(stop: Stop, dayDate: string): string {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 16px;
+  gap: 12px 16px;
   padding: 12px 24px;
   background: var(--md-surface-container-low);
   border-bottom: 1px solid var(--line);
@@ -605,6 +669,8 @@ function formatWeatherBadge(stop: Stop, dayDate: string): string {
   font-size: 0.8125rem;
   font-weight: 600;
   color: var(--muted);
+  flex: 0 0 4em;
+  white-space: nowrap;
 }
 
 .segmented-pill {
@@ -616,8 +682,12 @@ function formatWeatherBadge(stop: Stop, dayDate: string): string {
 }
 
 .segmented-pill button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   border: none;
   background: transparent;
+  min-height: 0;
   padding: 4px 12px;
   border-radius: 16px;
   font-size: 0.75rem;
@@ -640,8 +710,12 @@ function formatWeatherBadge(stop: Stop, dayDate: string): string {
 }
 
 .day-pill-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   border: 1px solid var(--line);
   background: var(--surface);
+  min-height: 0;
   padding: 2px 8px;
   border-radius: 12px;
   font-size: 0.75rem;
@@ -657,17 +731,19 @@ function formatWeatherBadge(stop: Stop, dayDate: string): string {
   font-weight: 700;
 }
 
-/* 核心滚动容器：支持横向和纵向流动，窄屏下可横向滑动浏览 */
+/* 核心滚动容器：预览由 JS 按可用宽度等比缩放（见 previewSlotStyle），超宽时仍可横向滚动兜底。 */
 .poster-scroll-wrapper {
   flex: 1;
   min-height: 0;
   overflow-x: auto;
   overflow-y: auto;
   -webkit-overflow-scrolling: touch;
-  padding: 24px 16px;
+  padding: 20px 16px;
   background: var(--md-surface-container);
   display: block;
 }
+.poster-preview-slot { margin: 0 auto; }
+.poster-preview-scaler { transform-origin: top left; }
 
 /* 核心海报容器：固定保持 560px 规整宽度，绝不因窄屏被压缩变形 */
 .poster-card {
@@ -1087,6 +1163,7 @@ function formatWeatherBadge(stop: Stop, dayDate: string): string {
 .poster-modal-actions {
   display: flex;
   justify-content: flex-end;
+  flex-wrap: wrap;
   gap: 12px;
   padding: 16px 24px;
   background: var(--surface);
@@ -1111,24 +1188,33 @@ function formatWeatherBadge(stop: Stop, dayDate: string): string {
 
 @media (max-width: 640px) {
   .poster-modal-backdrop {
-    padding: 8px;
+    --poster-pad-y-top: max(8px, var(--safe-top));
+    --poster-pad-y-bottom: max(8px, var(--safe-bottom));
+    padding: var(--poster-pad-y-top) max(8px, var(--safe-right)) var(--poster-pad-y-bottom) max(8px, var(--safe-left));
   }
   .poster-modal-panel {
     border-radius: 20px;
-    height: 96vh;
-    max-height: 96vh;
+    height: calc(100dvh - var(--poster-pad-y-top) - var(--poster-pad-y-bottom));
+    max-height: calc(100dvh - var(--poster-pad-y-top) - var(--poster-pad-y-bottom));
   }
-  .poster-modal-header,
+  .poster-modal-header {
+    padding: 16px 58px 14px 16px;
+  }
   .poster-controls-bar,
   .poster-modal-actions {
     padding-inline: 16px;
   }
   .poster-controls-bar {
-    gap: 10px;
-    padding-block: 10px;
+    gap: 8px;
+    padding-block: 12px;
   }
   .poster-scroll-wrapper {
-    padding: 16px 10px;
+    padding: 16px 16px 20px;
   }
+  .poster-modal-actions {
+    gap: 10px;
+    padding-block: 12px;
+  }
+  .poster-toast-bar { padding-inline: 16px; }
 }
 </style>
